@@ -71,6 +71,33 @@ function _abFixes(cfg) {
   if (_abMode() === 'nofix') return false
   return true
 }
+// 2026-11-29 三措辞端到端实验：安全闸门文案按 _anchor_mode.json 动态选择。
+// 文件不存在 / 未知模式 → 返回 null，用生产默认（自述句）——不影响正常服务。
+let _anchorModeCache = { mt: 0, mode: null }
+function _anchorMode() {
+  try {
+    const p = 'D:/Brain/workspace/bench/_anchor_mode.json'
+    const mt = statSync(p).mtimeMs
+    if (_anchorModeCache.mt === mt) return _anchorModeCache.mode
+    const mode = JSON.parse(readFileSync(p, 'utf8')).mode || null
+    _anchorModeCache = { mt, mode }
+    return mode
+  } catch { return null }
+}
+function anchorPhrase(n, flagText) {
+  const m = _anchorMode()
+  if (m === 'imperative') {
+    return n <= 2
+      ? '请立即调用工具修正：' + flagText + '——产物还没真正改动，不要只写文字说明。'
+      : '这是第 ' + n + ' 次检查：' + flagText + '。停止文字说明，立即调用工具改文件，否则任务不完成。'
+  }
+  if (m === 'wait_tail') {
+    // Wait 过程标记（论文原样位置：追加在句尾），只触发重新评估、不下结论
+    return '我刚检查了一下：' + flagText + '，产物还没真正改动。 Wait. 我需要重新看一下这一步到底做没做。'
+  }
+  // 默认（含 m === 'selfnarr'）：生产现行自述句文案，完全不变
+  return null
+}
 function _abMining(cfg) {
   const m = _abMode()
   if (m === 'off') return false
@@ -3022,11 +3049,14 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           // ③ 模板锚点会检测 '[harness' 前缀并切换到纠正态自述句锚点（必须保留该前缀）
           // 原则：第一人称、陈述事实、表达自己的判断；不下命令、不假设未发生的事。
           const flagText = hardFlags.join('；')
-          const msg = n <= 2
+          const _expPhrase = anchorPhrase(n, flagText)
+          const msg = _expPhrase || (n <= 2
             ? '我刚检查了一下：' + flagText + '，但产物还没真正改动。光写文字说明不算完成——我得直接改文件，或者跑一遍验证确认。'
             : n <= 5
               ? '我又检查了一遍（第 ' + n + ' 次）：' + flagText + '，还是没真正改动产物。说明我一直在原地打转，得停下来换个做法。'
-              : '这是第 ' + n + ' 次检查：' + flagText + '，我一直没动手改。继续写说明没有意义，我需要立刻改文件。'
+              : '这是第 ' + n + ' 次检查：' + flagText + '，我一直没动手改。继续写说明没有意义，我需要立刻改文件。')
+          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'anchor_phrase_injected',
+            mode: _anchorMode() || 'default', n, step: state.step })
           agent.steer(createSteeringMessage('[harness] ' + msg, 'behavior-guard'))
           return
         }
