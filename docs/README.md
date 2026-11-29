@@ -30,7 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
-| [DSH_PLUGIN_SUBSTITUTION_20261129.md](DSH_PLUGIN_SUBSTITUTION_20261129.md) | **插件替代调研** | **3路调研：严格完美替代0个(治理插件全0-105star新生儿)；3项强替代(会话桥105★/审批22★/压缩官方内置)；dsh-verification功能降维但需打上游seam补丁；5项社区空白=本地差异化价值** |
+| [DSH_PLUGIN_SUBSTITUTION_20261129.md](DSH_PLUGIN_SUBSTITUTION_20261129.md) | **插件替代调研** | **3路调研定稿：严格完美替代0个；**至少8项机制层dsh原生已内置=重复造轮子该做减法**；3项强替代(会话桥105★/审批22★/压缩)；dsh-verification降维但需打seam补丁；5项社区空白=业务语义层保留自研** |
 | [ANCHOR_E2E_FAILED_20261129.md](ANCHOR_E2E_FAILED_20261129.md) | **端到端失败记录** | **3会话冒烟全0闸门0注入=措辞没进实验；根因闸门极低频(420次仅2会话)；不硬造场景、不改生产配置；需受控失败场景池才可行** |
 | [ANCHOR_PHRASING_V3_RESULT_20261129.md](ANCHOR_PHRASING_V3_RESULT_20261129.md) | **三措辞v3定论** | **300样本+Fisher/Holm：祈使句该纠fix60%显著优于自述13%(p=0.0018)，推翻v2小样本信号；误伤三组全0；抓到分类器扫内容误判bug(修正后结论反转)；首token倾向≠会话成功不改生产配置** |
 | [ANCHOR_PHRASING_AB_20261129.md](ANCHOR_PHRASING_AB_20261129.md) | **三措辞实验** | **58样本首token探测：确认条件锚点生效(意外收获)+去模板后回英文；B自述净分+0.22最高但样本小不能定论；Wait措辞位置不同结果与论文相反** |

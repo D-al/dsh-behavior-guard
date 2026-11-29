@@ -17,6 +17,7 @@
 | 🟢 强替代（多成熟方案） | 会话桥、审批委托、压缩存档 | **可评估替换**，但注意自研版有自己的增量 |
 | 🟡 强功能但重集成 | 真值校验/完成闸门（dsh-verification） | 功能远超本地，**但需打上游 seam 补丁**，不是即插即用 |
 | 🟠 官方内置，可砍自研 | todo 闹钟 / 提醒 | **需本机验证** dsh 版本是否真有 |
+| 🔵 dsh 原生机制底座（第三路新增） | 工具管线/SessionEvent/goals/jobs/compaction/approval 等 | **至少 8 项机制层重复造轮子**——真正该做的是用原生钩子替换自研机制 |
 | 🔴 社区确无现成品 | 结构化报错、目标等价、意图漂移、L0-L3 分级、假阳性运行时审计、按参数账本 | **保留自研**（这是差异化价值） |
 
 ## 一、dsh 插件机制（决定"可替代"的可行边界）
@@ -88,8 +89,60 @@ star 为 GitHub API 实测（2026-11-29）。证据：A=官方仓库/README直�
 4. **战略选项**：dsh-verification 作为下一代验证层候选，排期做兼容性 PoC，不急。
 5. **保留自研**：5 项社区空白 + 统一编排能力，这是本地插件的核心价值。
 
-## 六、诚实边界
-- 第三路（跨生态对照）尚未返回，跨生态层待补
-- star 以第一路 GitHub API 实测为准；第二路部分数字来自第三方快照未实时核验
-- 本地 node_modules 只有 8 个插件，其中 `dsh-session-recycle-bin` 是市场插件（Seetraum/harness-session-delete），其余多为自研
-- 本轮只调研，未安装/卸载任何插件
+## 六、第三路（跨生态对照）返回：新增 C 层视角——比"装插件"更重要的减法
+
+第三路从 dsh 官方架构文档（architecture.md）核出：**本地 13 项里至少 8 项的"机制底座"
+dsh 已原生提供**。自研的价值在**业务语义层**（门禁定义/账本字段/L0-L3 分级规则），
+不在机制层。机制层重复自研 = 维护负担 + 与官方升级冲突。
+
+### dsh 原生机制 → 对应本地自研（C 层）
+| dsh 原生 | 覆盖本地功能 |
+|---|---|
+| 工具管线 `tools/pre-execute → monotonic guards → tools/execute → tools/post-execute → finalizeContent → tools/result`（**monotonic：一旦拒绝，后续插件不能翻案**） | L0-L3 守卫 / 工具断路器 / 结构化报错 / 真值校验 |
+| `SessionEvent` 仅追加日志 + `deriveMessages()` + "Model-visible means logged" | 行动账本 / 真值校验 / 会话桥 |
+| `assistant/attempt` 保留 failed/retried/cancelled | 假阳性审计 / 行动账本 |
+| `compaction summary` + 请求头重建 | 压缩存档 |
+| `ctx.goals` + `agent/pre-step` + `agent/inject()` + `agent/turn-stopping` | 目标等价 / 意图漂移 / 完成度 |
+| `ctx.jobs` + `job_*` tools | todo 闹钟 |
+| `dsh-base` approval policy + `tools/pre-execute` 转人工 | 审批委托 |
+| `dsh-acp-app` / SDK JSON-RPC / subagent provider seam / MCP | 会话桥 |
+| Agent Teams + 共享任务板 | 多角色审计 |
+
+### 第三路新增的 A 层候选（场景特化，需注意）
+- `SeaOf0/dsh-redteam-model`（~800★，未经 GitHub API 复核）：10 preset + 17 插件，
+  含 `dsh-sec-enforce`（killSwitch/写边界/高危先拦后问）、`dsh-stage-gate`（32 道阶段门+
+  哈希登记）、`dsh-trace-vault`（留痕回放）、`dsh-route-boost`（逐轮治理信封+压缩后
+  可识别标记）、`dsh-product-subagents`（spawn 本机 claude/codex 双签复核）。
+  ⚠ **红队场景特化**：32 道门是安全研究阶段门，不等于本地通用 L0-L3；账本是"成果台账"
+  不是通用行动账本——规则要替换。
+- 官方 experimental bundles：`auto-review`（每工具 LLM 授权审查）、`ralph-bundle`（完成契约）、
+  `schedule-bundle`、`subagent-claude-code/codex`、`agent-team-profile`。均 experimental，API 破坏性变更风险。
+
+### 第三路的关键反证与坑
+- Claude Code 官方市场**也没有**通用行为治理套件（`receipts` 名字像账本实为影响力报告）
+- `sakshya73/loop-breaker`（~300 行 Python，重试风暴识别+只读豁免）——唯一值得移植算法到 dsh `tools/pre-execute`
+- `mksglu/context-mode` issue #1319：hook 非幂等导致 auto mode 死循环（2.x 已修）——**自研 hook 必须幂等**
+- `dsh-stage-gate` 刻意不写自定义事件：dsh 拒绝重载白名单外事件类型的日志→重启后门状态重置
+  ——**外部插件的结构性天花板**
+- 多 IDE 核验（cszf1/tool-output-is-data）：Cursor `permissions.json` 无 deny key、Cline L2 hook
+  输出不到模型、Roo Code 已归档——这些 IDE 生态**不可直接迁移**
+
+### 三路最终一致结论
+1. **严格"完美替代" = 0**（三路一致）
+2. **但本地至少 8 项机制层是重复造轮子**——dsh 原生已给，真正的减法在这里（C 层，第三路新增）
+3. **13/13 有机制等价候选**（第三路），但分散/场景特化/experimental，不构成"一劳永逸"
+4. **保留自研的合理部分**：5 项业务语义空白（结构化报错/目标等价/意图漂移/误拦率/按参数账本）+ 统一编排
+
+### 更新后的建议（按性价比）
+1. **优先做减法**：把机制层自研改为 dsh 原生钩子（tools/pre-execute/result/SessionEvent/ctx.goals/ctx.jobs），零依赖、无升级冲突
+2. **保留业务语义层**：本地门禁定义/账本字段/L0-L3 分级规则——这是差异化价值
+3. **机制层要插件装 A 层**：dsh-sec-enforce/dsh-trace-vault/dsh-stage-gate/dsh-route-boost（红队规则需替换）
+4. **唯一值得移植算法**：loop-breaker 的重复调用识别（约 300 行，注意幂等）
+5. **不引入** NeMo/Guardrails AI 作主治理层（语义不同+进程边界+延迟）
+
+## 七、诚实边界
+- star：第一路 GitHub API 实测为准；第二/三路部分数字来自第三方快照/公众号，未实时核验
+- C 层"dsh 原生"来自官方 architecture.md 文档，**本机未逐项验证实际可用**（本体 asar 打包）
+- 第三路 A 层（dsh-redteam-model ~800★、experimental bundles）来自目录站/公众号，行为未经实测
+- 本地 node_modules 8 个插件中 `dsh-session-recycle-bin` 是市场插件（Seetraum/harness-session-delete），其余多为自研
+- 本轮只调研，未安装/卸载任何插件，未改生产配置
