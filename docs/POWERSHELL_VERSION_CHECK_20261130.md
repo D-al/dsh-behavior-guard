@@ -5,6 +5,8 @@
 > 用户追问："都改有什么后果吗？"
 > 结论先行：**PowerShell 7.7.0 已装；dsh 的 pwsh 工具已在用它，且失败率 0.0%。
 > 用户假设的因果关系不成立——不需要任何改动。**
+> 补充：pwsh 是 Store alias（0字节 reparse point），但 dsh 源码已用 `lstatSync`
+> 正确处理（社区事故的标准修复），实测没回退——健康。
 
 ## 一、核查结果（实测）
 
@@ -73,8 +75,44 @@
 4. 唯一"设为默认"的合理诉求：让 `powershell` 这个别名也走 7——但如上分析，
    这只影响用户态脚本，且这些脚本已验证兼容，改与不改差别很小
 
-## 四、诚实边界
-- 社区调研（PS5.1→PS7 重定向破坏性差异）子代理结果未送达，第二节的风险分析基于
-  通用兼容性知识 + 本地脚本盘点，具体破坏案例待核实
+## 四、补充核查：Store alias 隐患（社区调研返回后追加，重要）
+
+社区调研指出一个真实事故模式：Store 版 pwsh 是 **0 字节 App Execution Alias（reparse point）**，
+有 Agent 用 `fs.existsSync`/`statSync` 探测会失败，**静默回退到 5.1**（pi PR #11080、wmux #299）。
+
+### 本机核查（实测）
+- `pwsh.exe` = `C:\Users\Ad\AppData\Local\Microsoft\WindowsApps\pwsh.exe`
+  → **Length=0, Attributes=Archive,ReparsePoint**（确认是 Store alias）
+- MSI 真实路径 `C:\Program Files\PowerShell\7\pwsh.exe` **不存在**
+- 实测 `pwsh -NoProfile -Command` 返回 7.7.0（没回退）
+
+### dsh 源码证据（从 app.asar 挖出）
+dsh 的 pwsh 解析候选顺序：
+1. `C:\Program Files\PowerShell\7\pwsh.exe`（本机不存在）
+2. 遍历 PATH 找 `pwsh.exe`（→ 命中 Store alias）
+3. `System32\...\powershell.exe`（5.1 兜底）
+
+**关键**：源码注释明确写了用 `lstatSync` 而非 `statSync`：
+> "lstat opens the entry itself instead of following reparse points, so it sees the
+> Store app execution alias where stat hits the target's ACL (EACCES)..."
+
+即 dsh **已经内置了 pi PR #11080 的标准修复**，能正确识别 Store alias 并生成它，不会回退。
+→ 本机状态是健康的。
+
+### 残留风险与建议
+- 隐患：第一候选 MSI 路径不存在，全靠 PATH alias；若 Windows 更新改了 alias 路径，
+  dsh 会退到 5.1 兜底。
+- 建议（可选，非必须）：用 MSI 版 PowerShell 7 装到 `C:\Program Files\PowerShell\7\`，
+  让 dsh 第一候选命中真实 exe，消除对 alias 的依赖。**但这会与 Store 版共存需管理，
+  当前既然工作正常，不建议为"理论隐患"动手。**
+
+### "都改"的三档风险（社区调研结论）
+- **A 替换 System32 的 powershell.exe** → 高风险，禁止（SFC/DISM 会还原，组策略/安装器全崩）
+- **B 裸 powershell 命令指向 7**（PATH shim/符号链接）→ 中风险；注意用户 PATH 排在系统 PATH 后，
+  必须管理员改**系统 PATH**才生效；且 `powershell "命令串"` 在 7 里是 `-File` 不是 `-Command`（最隐蔽的坑）
+- **C 终端/VS Code 默认指向 pwsh** → 低风险，且**用户已处于 C 类完成态**
+
+## 五、诚实边界
 - trace 是历史累计数据（含大量测试会话），失败率反映历史而非当前单次表现
 - 本轮只核查，未修改任何 PATH / 别名 / 终端配置
+- Store alias + dsh lstat 修复的判定基于 app.asar 源码直读 + 本机文件属性实测，可信度高
