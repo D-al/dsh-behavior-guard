@@ -76,9 +76,17 @@ export function healHint(failure, ctx = {}) {
 
 /** 是否属于"同一会话内重复失败"——用于限制注入次数。
  *  调用方维护计数，本函数只判定是否该注入。 */
-export function shouldInject(failure, state = {}) {
+export function shouldInject(failure, state = {}, familyDecision = null) {
   if (!healHint(failure)) return false
+  // 2026-11-30：失败族 hint 优先注入（锚点漂移第2次/stale第2次），不受预算限制
+  // ——Zenstory 实证：这类提示本身能救回 78% 的失败，不能因预算被静默丢掉
+  if (familyDecision?.action === 'hint') return true
   const n = state.healInjectedThisTurn || 0
   const total = state.healInjectedTotal || 0
-  return n < 1 && total < 4
+  // 2026-11-30 放宽：原 n<1 && total<4 导致 36% 工具失败拿不到自愈提示
+  // （历史 trace：251 失败中仅 161 次注入）。放宽到 n<2 && total<8；
+  // 覆盖率目标 85%+，提示风暴风险由 A/B 验证（_heal_ab.jsonl）监控。
+  const maxPerTurn = state.healMaxPerTurn ?? 2
+  const maxTotal = state.healMaxTotal ?? 8
+  return n < maxPerTurn && total < maxTotal
 }

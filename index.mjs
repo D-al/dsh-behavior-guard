@@ -31,6 +31,10 @@ import { execFile, execFileSync } from 'node:child_process'
 import { shouldClassify as s6ShouldClassify } from './tools/s6_signal_gate.mjs'
 import { detectPatternLock as s6PatternLock } from './tools/s6_pattern_guard.mjs'
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
+// 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
+import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
+// 2026-11-30：失败族熔断（猜路径3次熔断；锚点漂移只提示不熔断——Zenstory 实证）
+import { FailureFamilyBreaker as _FailureFamilyBreaker } from './tools/failure_family.mjs'
 import { collectCorrectorInput as _collectCorrectorInput } from './tools/collect_corrector_input.mjs'
 import { buildTrailText as _buildTrailText } from './tools/build_trail_text.mjs'
 // 2026-11-29：工具级断路器 + 调用指纹（4路调研共识 P0-1）
@@ -1412,7 +1416,10 @@ export function apply(ctx, config) {
   function stateOf(id) {
     let s = states.get(id)
     if (!s) {
+      // 2026-11-30 失败族熔断：每会话独立实例（猜路径跨路径累计3次熔断；锚点只提示）
+      const familyBreaker = new _FailureFamilyBreaker({}, { trace })
       s = { initial: '', step: 0, trail: [], turnInjections: 0, auditing: false,
+        familyBreaker,
         // turn-guard L0-L3 状态（合并）
         turn: 0, turnStartedAt: undefined, toolCalls: 0, writeCalls: 0,
         continuations: 0, totalContinuations: 0, last: undefined, sharedInjections: 0, sessionInjections: 0,
@@ -2049,6 +2056,8 @@ export function apply(ctx, config) {
                 result: isErr ? { isError: true, evidence: errContent.slice(0, 100) } : { ok: true },
                 step: s.step || 0,
               }
+              // 2026-11-30：工具成功后清除所有失败族计数（表示上一类失败已恢复）
+              if (!isErr && s.familyBreaker) s.familyBreaker.onAnySuccess()
               // 2026-11-29 P0-2：框架写行动账本（真实回执，非模型自述）
               if (cfg.actionLedgerEnabled !== false && _abFixes(cfg)) {
                 ledger.record(s.sid || '', {
@@ -2926,13 +2935,15 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         const parent = path.replace(/[\\/][^\\/]*$/, '') || '.'
         const r = executeReadOnly({ tool: 'glob', args: { pattern: parent } })
         if (r && r.ok && r.kind === 'list' && r.content) {
-          const needle = String(path).split(/[\\/]/).pop().toLowerCase()
           const all = r.content.split('\n').filter(Boolean)
-          const near = all.filter(n => {
-            const l = n.toLowerCase()
-            return l.includes(needle.slice(0, 6)) || needle.includes(l.slice(0, 6))
-          })
-          ctx.nearFiles = (near.length ? near : all).slice(0, 8)
+          // 2026-11-30：用 basename 加权 fuzzy 替代原 includes(前6字符) 粗匹配；
+          // 只产出建议，绝不自动替换路径（相似路径可能属于另一个真实文件）。
+          const cands = _suggestPaths(path, all, { parentHint: parent, limit: 5 })
+          ctx.nearFiles = cands.map(x => x.path)
+          ctx.clearPathWinner = _hasClearWinner(cands)
+          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8),
+            kind: 'path_fuzzy_candidates', failedPath: path, n: cands.length,
+            clear: ctx.clearPathWinner, step: state.step })
         }
       }
     } catch { /* 取 ctx 失败不影响自愈提示 */ }
@@ -3579,7 +3590,19 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       // ── S24 执行层工具失败自愈（在技能卡之前——技能卡会提前return）──
       if (cfg.toolFailureHealEnabled && s.pendingHeal) {
         try {
-          if (shouldInject(s.pendingHeal, s)) {
+          // 2026-11-30 失败族熔断：猜路径跨不同路径3次→明确熔断；锚点漂移第2次给提示不熔断
+          const _famDec = s.familyBreaker?.onFailure(s.pendingHeal)
+          if (_famDec?.action === 'trip' || _famDec?.action === 'blocked') {
+            const _tripMsg = '[harness 失败族熔断] 同类失败已累计 ' + _famDec.count + ' 次（' + _famDec.reason
+              + '）。停止猜测/重试；先 glob 列出真实路径，从结果中逐字复制，或向用户确认。'
+            trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'failure_family_trip_injected',
+              reason: _famDec.reason, count: _famDec.count, step: s.step })
+            s.pendingHeal = null
+            const msg = createMessage(_tripMsg, 'failure-family-breaker', s)
+            const messages = Array.isArray(decision?.messages) ? [...decision.messages, msg] : [msg]
+            return { ...decision, messages }
+          }
+          if (shouldInject(s.pendingHeal, s, _famDec)) {
             const hint = healHint(s.pendingHeal, buildHealCtx(s.pendingHeal))
             if (hint) {
               s.healInjectedThisTurn = (s.healInjectedThisTurn || 0) + 1

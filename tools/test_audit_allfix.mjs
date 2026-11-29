@@ -59,7 +59,9 @@ t('toolWindow 有 push 点', () => /s\.toolWindow\.push\(/.test(R));
 t('toolNamesById 有 set', () => /s\.toolNamesById[^;]*\.set\(/.test(R));
 t('goalRestatedStep 赋值', () => R.includes('s.goalRestatedStep = s.step'));
 t('heal 注入点存在', () => R.includes("kind: 'tool_failure_heal'"));
-t('shouldInject 被真实调用', () => both('if (shouldInject(s.pendingHeal, s))'));
+// 2026-11-30：shouldInject 增加第三参数（失败族判定），断言兼容新旧两种调用形式
+const siCalled = (src) => src.includes('if (shouldInject(s.pendingHeal, s))') || src.includes('if (shouldInject(s.pendingHeal, s, _famDec))');
+t('shouldInject 被真实调用', () => siCalled(P) && siCalled(R));
 
 console.log('\n=== 幂等标记 ===');
 t('AUDIT_ALLFIX-PATCHED 两版', () => both('AUDIT_ALLFIX-PATCHED'));

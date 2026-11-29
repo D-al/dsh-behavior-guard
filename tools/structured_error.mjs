@@ -19,7 +19,13 @@ export function extractTriad(failure, args = {}) {
   const raw = String(failure.message || '')
   let field = '', expected = '', actual = ''
 
-  if (/EDIT_NOT_FOUND|ANCHOR/i.test(code)) {
+  if (/STALE_VERSION|CONFLICT|MODIFIED_SINCE/i.test(code + ' ' + raw)) {
+    // 2026-11-30：FS_STALE_VERSION 原落 else 兜底，补专门文案
+    // 社区标准（Claude Code error 7）：读后被改必须先重读，禁止基于旧内容写
+    field = 'base_version'
+    expected = '文件自上次 read 后未变化；若已变化必须先重新 read 再 edit'
+    actual = '（文件已被其他进程/用户修改，当前快照过期）'
+  } else if (/EDIT_NOT_FOUND|ANCHOR/i.test(code)) {
     // 锚点失配特判必须在 NOT_FOUND 之前——FS_EDIT_NOT_FOUND 含 NOT_FOUND 子串
     field = 'old_string'
     expected = '文件中最短唯一且在允许根目录内的锚点'
