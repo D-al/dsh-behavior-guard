@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [TOOL_FAILURE_SOLUTIONS_20261130.md](TOOL_FAILURE_SOLUTIONS_20261130.md) | **read/edit失败解法** | **3路一致否决0.6B(BFCL 23.93%/显存装不下/比fuzzy慢150-1000x)；本地healer已有效84%但只覆盖64%；P0调healer预算+补FS_STALE文案，P1装dsh-fff补suggestions生成者** |
 | [POWERSHELL_VERSION_CHECK_20261130.md](POWERSHELL_VERSION_CHECK_20261130.md) | **PS版本核查** | **7.7.0已装且dsh的pwsh已在用，trace653次0失败；read12.3%/edit14.9%才是失败大户；pwsh是Store alias但dsh源码已用lstatSync正确处理不回退** |
 | [DOCKER_MIGRATION_FEASIBILITY_20261129.md](DOCKER_MIGRATION_FEASIBILITY_20261129.md) | **Docker可行性** | **3路调研：技术都可行但整体不划算——外围服务可容器化、dsh有官方headless包值得评估、推理层保留裸机(补丁版+9P IO坑+WSL2 CPU损失30-50%)；真障碍=OEM驱动/冻死检测/会话桥跨容器** |
 | [HW_BOTTLENECK_DIAGNOSIS_20261129.md](HW_BOTTLENECK_DIAGNOSIS_20261129.md) | **硬件瓶颈诊断** | **裸机STREAM/SGEMM实测：decode卡内存带宽(理论达成90%)prefill卡CPU算力(4.8TFLOPS逼近极限)；频率不够=带宽不够；当前实例share=1.0配置漂移丢29%decode** |
