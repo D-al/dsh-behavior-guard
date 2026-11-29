@@ -33,6 +33,14 @@ import { detectPatternLock as s6PatternLock } from './tools/s6_pattern_guard.mjs
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 import { collectCorrectorInput as _collectCorrectorInput } from './tools/collect_corrector_input.mjs'
 import { buildTrailText as _buildTrailText } from './tools/build_trail_text.mjs'
+// 2026-11-29：工具级断路器 + 调用指纹（4路调研共识 P0-1）
+import { makeToolBreaker as _makeToolBreaker } from './tools/tool_breaker.mjs'
+// 2026-11-29：行动账本 + 工具真值校验（4路调研共识 P0-2）
+import { makeActionLedger as _makeActionLedger } from './tools/action_ledger.mjs'
+import { makeTruthChecker as _makeTruthChecker } from './tools/truth_check.mjs'
+// 2026-11-29：结构化报错三要素 + ADaPT 按需重规划（4路调研 P1-3）
+import { extractTriad as _extractTriad, formatTriad as _formatTriad,
+  makeAdaptiveReplanner as _makeAdaptiveReplanner } from './tools/structured_error.mjs'
 // 根治（2026-11-27）：formatCorrection / formatExecutorResult 单一真相源在 tools/，
 // 不再内联双份——消除漂移与 DATA_BOUNDARY 作用域 bug（原内联版 ReferenceError）。
 import { formatCorrection as _formatCorrection } from './tools/format_correction.mjs'
@@ -291,6 +299,25 @@ const DEFAULTS = {
   // 实测触发场景：改 1 个数值时同一文件被 read 37 次。
   readGuardEnabled: true,
   readDenyThreshold: 3,   // 同一文件第 N 次 read 起拒绝（带 offset 的放行）
+  // ── 2026-11-29：工具级断路器（4路调研 P0-1；论文 ToolScan RAC / 框架三态断路器）──
+  // 核心差异：现有 readGuard 只 deny 一次再计数；断路器把工具从决策空间移除（Open 态），
+  // 恢复需冷却+受控探测，防自动 reset 后立即再入循环。
+  toolBreakerEnabled: true,
+  breakerWarnAt: 2,        // 第2次：只写 trace，不打扰模型
+  breakerBlockAt: 3,       // 第3次：deny + 明确告知（ACI 手法，已实测降87%）
+  breakerTerminateAt: 6,   // 第6次：强制结束本轮
+  breakerCooldownMs: 60000,
+  breakerClassifyErrors: true,   // 错误三分：瞬态代码退避 / 确定性禁换工具 / 语义交模型
+  // ── 2026-11-29 P0-2：行动账本 + 真值校验（框架写事实，非模型自述）──
+  actionLedgerEnabled: true,
+  actionLedgerMaxEntries: 24,
+  actionLedgerInjectEverySteps: 4,   // 定期注入（首尾放置，避免埋在上下文中间）
+  truthCheckEnabled: true,
+  truthCheckMaxInject: 3,
+  // ── 2026-11-29 P1-3：结构化报错 + ADaPT 按需重规划 ──
+  structuredErrorsEnabled: true,
+  adaptiveReplanEnabled: true,
+  replanBudget: 3,
   // ── 消歧门控（2026-11-27，Plan Mode 最小版）──
   disambiguationEnabled: true,
   disambiguationMaxDeny: 2,   // 最多拒绝 2 次，防死循环
@@ -1303,6 +1330,27 @@ export function apply(ctx, config) {
   // state 里的 safetyFlags 引用这个 Map 里的对象；turn/start 只清计数不清标记。
   const safetyFlagsMap = new Map()
   const consumedFeedback = new Set() // 学习回注：进程内已消费的 feedback 行（避免重复注入）
+  // 2026-11-29 P0-1：工具级断路器（trace 注入用当前 tracer，零 LLM）
+  const breaker = _makeToolBreaker({
+    enabled: cfg.toolBreakerEnabled !== false,
+    warnAt: cfg.breakerWarnAt ?? 2, blockAt: cfg.breakerBlockAt ?? 3,
+    terminateAt: cfg.breakerTerminateAt ?? 6, cooldownMs: cfg.breakerCooldownMs ?? 60000,
+    classifyErrors: cfg.breakerClassifyErrors !== false,
+  }, { trace, info })
+  // 2026-11-29 P0-2：行动账本（框架写）+ 真值校验（PostToolUse 式）
+  const ledger = _makeActionLedger({
+    enabled: cfg.actionLedgerEnabled !== false,
+    maxEntries: cfg.actionLedgerMaxEntries ?? 24,
+  }, { trace })
+  const truthChecker = _makeTruthChecker({
+    enabled: cfg.truthCheckEnabled !== false,
+    maxInjectPerSession: cfg.truthCheckMaxInject ?? 3,
+  }, { trace })
+  // 2026-11-29 P1-3：结构化错误 + ADaPT 按需重规划
+  const replanner = _makeAdaptiveReplanner({
+    enabled: cfg.adaptiveReplanEnabled !== false,
+    replanBudget: cfg.replanBudget ?? 3,
+  }, { trace })
 
   function stateOf(id) {
     let s = states.get(id)
@@ -1372,6 +1420,19 @@ export function apply(ctx, config) {
             if (hasDir) { s0.ambiguousPaths = []; s0.ambiguousName = '' }
           }
         } catch { /* 门控失败按放行处理 */ }
+      }
+      // ── 2026-11-29 P0-1：工具级断路器（调用阶段）──
+      // 四路调研共识：把工具从决策空间移除（deny+明确告知），而非仅计数报错。
+      // 与 readGuard 的区别：断路器基于"工具名+归一化参数"指纹，覆盖所有工具。
+      if (cfg.toolBreakerEnabled !== false && exec?.name) {
+        try {
+          const bd = breaker.check(exec.name, exec.arguments || {}, null, st0, s0.step || 0)
+          if (bd.decision === 'block' || bd.decision === 'terminate') {
+            trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'breaker_denied',
+              tool: exec.name, count: bd.count, decision: bd.decision, step: s0.step })
+            return { kind: 'deny', reason: bd.reason }
+          }
+        } catch { /* 断路器失败按放行处理，绝不阻断主流程 */ }
       }
       // ── P0：重复未变读 → stub（TROT 确定性规则层）──
       if (cfg.readDedupEnabled && exec?.name === 'read') {
@@ -1493,6 +1554,20 @@ export function apply(ctx, config) {
       if (event.type === 'assistant/message') {
         // turn-guard：记录本轮最后的 assistant 正文与工具调用数（L0-L3 判定依据）
         s.last = summarizeAssistant(event.data?.message)
+        // 2026-11-29 P0-2：真值校验——本轮正文对上一步工具结果的陈述 vs 真实回执
+        // 只认结构化 isError 回执，绝不扫正文当真值（项目铁律）
+        if (cfg.truthCheckEnabled !== false && s.lastRealResult) {
+          try {
+            const narration = String(s.last?.body || '')
+            const tc = truthChecker.check(s.sid || '', narration, s.lastRealResult.result,
+              s.lastRealResult.tool || '', s.step || 0)
+            if (tc.conflict) {
+              trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'truth_conflict_injected',
+                claim: tc.claim, real: tc.real, step: s.step, injected: tc.injected })
+              if (tc.injected) s.pendingTruthCorrection = tc.message
+            }
+          } catch { /* 真值校验失败不影响主流程 */ }
+        }
         // 防线2：抓取 reasoning 里"发现问题但未修复"的线索，供压缩存档强制保留
         try { captureOpenCorrection(s) } catch { /* 纠错抓取失败不影响主流程 */ }
         // P0/P1: HVR 分流 + 自发反思捕获（只候选，不立即入库；适配 2605.12978 倒 U 型警告）
@@ -1848,6 +1923,35 @@ export function apply(ctx, config) {
             }
           } catch { /* 失败钩子绝不阻断主流程 */ }
         }
+        // ── 2026-11-29 P0-1：断路器结果阶段（成功复位 / 失败分类）──
+        // 用真实 tool_result 判定，不扫模型正文——项目铁律：只认执行动作不扫内容。
+        if (cfg.toolBreakerEnabled !== false) {
+          try {
+            const c0 = s.trail.filter((x) => x.kind === 'call').pop()
+            const toolName = String(event.data?.name || c0?.name || '')
+            if (toolName) {
+              const isErr = event.data?.message?.isError === true || event.data?.isError === true
+              const errContent = blocksText(event.data?.message?.content)
+              breaker.check(toolName, c0?.fullArgs || c0?.args || {},
+                isErr ? { isError: true, content: errContent } : { ok: true }, s.sid || '', s.step || 0)
+              // 2026-11-29 P0-2：存真实回执，供下一轮 assistant 正文校验（时序：结果先到，正文后说）
+              s.lastRealResult = {
+                tool: toolName,
+                result: isErr ? { isError: true, evidence: errContent.slice(0, 100) } : { ok: true },
+                step: s.step || 0,
+              }
+              // 2026-11-29 P0-2：框架写行动账本（真实回执，非模型自述）
+              if (cfg.actionLedgerEnabled !== false) {
+                ledger.record(s.sid || '', {
+                  step: s.step || 0, tool: toolName,
+                  args: String(c0?.fullArgs || c0?.args || ''),
+                  ok: !isErr,
+                  note: isErr ? errContent.slice(0, 100) : '',
+                })
+              }
+            }
+          } catch { /* 结果阶段失败静默 */ }
+        }
         const c = s.trail.filter((x) => x.kind === 'call').pop()
         const txt = blocksText(event.data?.message?.content)
         // ── P0/P3：读去重 + 事实缓存（TROT/Prism，2026-11-27）──
@@ -2154,7 +2258,19 @@ export function apply(ctx, config) {
           if (!s.pendingInject) {
             const ep = errorPlaybook(s, cfg, c, status)
             if (ep) {
-              s.pendingInject = ep.text
+              let epText = ep.text
+              // 2026-11-29 P1-3：结构化三要素（字段名/期望格式/实际值）+ 建议路径
+              if (cfg.structuredErrorsEnabled !== false && ep.type === 'path-missing') {
+                try {
+                  let fa = {}
+                  try { fa = JSON.parse(String(c?.fullArgs || c?.args || '{}')) || {} } catch {}
+                  const triad = _extractTriad({ code: 'FS_NOT_FOUND', path: fa.file_path || fa.path }, fa)
+                  epText += '\n' + _formatTriad(triad, { suggestions: s.nearFiles || [] })
+                  trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'structured_error',
+                    tool: String(c?.name || ''), field: triad.field, step: s.step || 0 })
+                } catch { /* 三要素增强失败用原文案 */ }
+              }
+              s.pendingInject = epText
               trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'error_playbook',
                 tool: String(c?.name || ''), errorType: ep.type, step: s.step || 0, injected: true })
             }
@@ -2188,6 +2304,13 @@ export function apply(ctx, config) {
             info(`audit-loop: D1 重复探测命中 (${c.name} x${sameNameCalls.length}, bad=${sameNameBad})`)
             trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'd1_probe_guard',
               tool: c.name, count: probeN, step: s.step, escalated: probeN >= 3 })
+            // 2026-11-29 P1-3：ADaPT 式按需重规划（只重写剩余计划，成功路径不重规划）
+            if (cfg.adaptiveReplanEnabled !== false && probeN >= 3) {
+              try {
+                const rp = replanner.shouldReplan(s.sid || '', { watchdogTriggered: true }, s.step || 0)
+                if (rp.message) s.pendingInject = (s.pendingInject || '') + '\n' + rp.message
+              } catch { /* 重规划失败不影响主流程 */ }
+            }
           } else if (sameArgsDoubleFail && !s.pendingCorrector) {
             s.pendingCorrector = true
             info(`audit-loop: D2 同参数双重失败命中 (${c.name})`)
@@ -3102,6 +3225,30 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       if (!agent) return decision
       const s = stateOf(agent.session?.id)
       if (!s || s.auditing) return decision
+
+      // ── 2026-11-29 P0-2：行动账本 + 事实校正注入 ──
+      // 账本置上下文（框架写事实，非模型自述）；注入预算内才发，超预算只记 trace。
+      try {
+        if (cfg.actionLedgerEnabled !== false && (s.step || 0) > 0
+            && (s.step % (cfg.actionLedgerInjectEverySteps || 4) === 0)) {
+          const ledgerText = ledger.render(s.sid || '')
+          if (ledgerText && (s.injectionTokensThisTurn || 0) < (cfg.maxInjectionTokensPerTurn || 1200)) {
+            decision = { ...decision, messages: [...(decision.messages || []),
+              createMessage(ledgerText, 'action-ledger', s)] }
+            s.stateBoardCount = (s.stateBoardCount || 0) + 1
+            trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'action_ledger_injected',
+              step: s.step, bytes: Buffer.byteLength(ledgerText, 'utf8') })
+          }
+        }
+        if (s.pendingTruthCorrection) {
+          const msg = s.pendingTruthCorrection
+          s.pendingTruthCorrection = null
+          if ((s.injectionTokensThisTurn || 0) < (cfg.maxInjectionTokensPerTurn || 1200)) {
+            decision = { ...decision, messages: [...(decision.messages || []),
+              createMessage(msg, 'truth-check', s)] }
+          }
+        }
+      } catch { /* 账本/校正注入失败不影响主流程 */ }
 
       // ── S6 分类器同步门控（2026-11-22 时序修复）──
       // 在模型开始本步生成之前同步检测工具结果；命中则直接进 decision.messages，
