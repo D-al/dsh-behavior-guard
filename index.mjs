@@ -41,6 +41,10 @@ import { makeTruthChecker as _makeTruthChecker } from './tools/truth_check.mjs'
 // 2026-11-29：结构化报错三要素 + ADaPT 按需重规划（4路调研 P1-3）
 import { extractTriad as _extractTriad, formatTriad as _formatTriad,
   makeAdaptiveReplanner as _makeAdaptiveReplanner } from './tools/structured_error.mjs'
+// 2026-11-29 第二轮：目标等价预算 + 假阳性审计
+import { makeTargetEquivalence as _makeTargetEquivalence } from './tools/target_equivalence.mjs'
+import { makeGateAudit as _makeGateAudit } from './tools/gate_audit.mjs'
+import { makeVerifyEvidence as _makeVerifyEvidence, unknownCodeHint as _unknownCodeHint } from './tools/verify_evidence.mjs'
 // 根治（2026-11-27）：formatCorrection / formatExecutorResult 单一真相源在 tools/，
 // 不再内联双份——消除漂移与 DATA_BOUNDARY 作用域 bug（原内联版 ReferenceError）。
 import { formatCorrection as _formatCorrection } from './tools/format_correction.mjs'
@@ -60,6 +64,12 @@ function _abMode() {
     _abModeCache = { mt, mode }
     return mode
   } catch { return null }
+}
+// 2026-11-29 实测对照：mode='nofix' 时关闭本轮全部新机制（断路器/账本/真值/结构化/重规划/ReflAct），
+// 其余 mode 全开。实测 runner 用 GROUPS=['nofix','fixed'] 做同批次交错对比。
+function _abFixes(cfg) {
+  if (_abMode() === 'nofix') return false
+  return true
 }
 function _abMining(cfg) {
   const m = _abMode()
@@ -318,6 +328,12 @@ const DEFAULTS = {
   structuredErrorsEnabled: true,
   adaptiveReplanEnabled: true,
   replanBudget: 3,
+  // ── 2026-11-29 第二轮：ReflAct 状态-目标对齐（治 INTENT_DRIFT）──
+  reflactAlignEnabled: true,
+  // ── 2026-11-29 第二轮：目标等价指纹 + 假阳性审计 ──
+  targetEquivEnabled: true, targetEquivDeterministicBudget: 3, targetEquivUnproductiveBudget: 3,
+  gateAuditEnabled: true, gateAuditFpThreshold: 0.3,
+  verifyEvidenceEnabled: true, verifyEvidenceMaxInject: 2,
   // ── 消歧门控（2026-11-27，Plan Mode 最小版）──
   disambiguationEnabled: true,
   disambiguationMaxDeny: 2,   // 最多拒绝 2 次，防死循环
@@ -1332,24 +1348,38 @@ export function apply(ctx, config) {
   const consumedFeedback = new Set() // 学习回注：进程内已消费的 feedback 行（避免重复注入）
   // 2026-11-29 P0-1：工具级断路器（trace 注入用当前 tracer，零 LLM）
   const breaker = _makeToolBreaker({
-    enabled: cfg.toolBreakerEnabled !== false,
+    enabled: cfg.toolBreakerEnabled !== false && _abFixes(cfg),
     warnAt: cfg.breakerWarnAt ?? 2, blockAt: cfg.breakerBlockAt ?? 3,
     terminateAt: cfg.breakerTerminateAt ?? 6, cooldownMs: cfg.breakerCooldownMs ?? 60000,
     classifyErrors: cfg.breakerClassifyErrors !== false,
   }, { trace, info })
   // 2026-11-29 P0-2：行动账本（框架写）+ 真值校验（PostToolUse 式）
   const ledger = _makeActionLedger({
-    enabled: cfg.actionLedgerEnabled !== false,
+    enabled: cfg.actionLedgerEnabled !== false && _abFixes(cfg),
     maxEntries: cfg.actionLedgerMaxEntries ?? 24,
   }, { trace })
   const truthChecker = _makeTruthChecker({
-    enabled: cfg.truthCheckEnabled !== false,
+    enabled: cfg.truthCheckEnabled !== false && _abFixes(cfg),
     maxInjectPerSession: cfg.truthCheckMaxInject ?? 3,
   }, { trace })
   // 2026-11-29 P1-3：结构化错误 + ADaPT 按需重规划
   const replanner = _makeAdaptiveReplanner({
-    enabled: cfg.adaptiveReplanEnabled !== false,
+    enabled: cfg.adaptiveReplanEnabled !== false && _abFixes(cfg),
     replanBudget: cfg.replanBudget ?? 3,
+  }, { trace })
+  // 2026-11-29 第二轮：目标等价预算（read/pwsh/glob 同目标算同一逻辑调用）
+  const targetEquiv = _makeTargetEquivalence({
+    enabled: cfg.targetEquivEnabled !== false && _abFixes(cfg),
+    deterministicBudget: cfg.targetEquivDeterministicBudget ?? 3,
+    unproductiveBudget: cfg.targetEquivUnproductiveBudget ?? 3,
+  }, { trace })
+  const gateAudit = _makeGateAudit({
+    enabled: cfg.gateAuditEnabled !== false && _abFixes(cfg),
+    fpThreshold: cfg.gateAuditFpThreshold ?? 0.3,
+  }, { trace })
+  const verifyEvidence = _makeVerifyEvidence({
+    enabled: cfg.verifyEvidenceEnabled !== false && _abFixes(cfg),
+    maxInjectPerSession: cfg.verifyEvidenceMaxInject ?? 2,
   }, { trace })
 
   function stateOf(id) {
@@ -1424,12 +1454,16 @@ export function apply(ctx, config) {
       // ── 2026-11-29 P0-1：工具级断路器（调用阶段）──
       // 四路调研共识：把工具从决策空间移除（deny+明确告知），而非仅计数报错。
       // 与 readGuard 的区别：断路器基于"工具名+归一化参数"指纹，覆盖所有工具。
-      if (cfg.toolBreakerEnabled !== false && exec?.name) {
+      if (cfg.toolBreakerEnabled !== false && _abFixes(cfg) && exec?.name) {
         try {
           const bd = breaker.check(exec.name, exec.arguments || {}, null, st0, s0.step || 0)
           if (bd.decision === 'block' || bd.decision === 'terminate') {
             trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'breaker_denied',
               tool: exec.name, count: bd.count, decision: bd.decision, step: s0.step })
+            // 2026-11-29 第二轮 P2：门控假阳性审计——记录每次拦截，事后统计误拦率
+            if (cfg.gateAuditEnabled !== false && _abFixes(cfg)) {
+              gateAudit.recordBlock(st0 || '', 'breaker', bd.reason || '', s0.step || 0, { tool: exec.name })
+            }
             return { kind: 'deny', reason: bd.reason }
           }
         } catch { /* 断路器失败按放行处理，绝不阻断主流程 */ }
@@ -1556,7 +1590,7 @@ export function apply(ctx, config) {
         s.last = summarizeAssistant(event.data?.message)
         // 2026-11-29 P0-2：真值校验——本轮正文对上一步工具结果的陈述 vs 真实回执
         // 只认结构化 isError 回执，绝不扫正文当真值（项目铁律）
-        if (cfg.truthCheckEnabled !== false && s.lastRealResult) {
+        if (cfg.truthCheckEnabled !== false && _abFixes(cfg) && s.lastRealResult) {
           try {
             const narration = String(s.last?.body || '')
             const tc = truthChecker.check(s.sid || '', narration, s.lastRealResult.result,
@@ -1567,6 +1601,16 @@ export function apply(ctx, config) {
               if (tc.injected) s.pendingTruthCorrection = tc.message
             }
           } catch { /* 真值校验失败不影响主流程 */ }
+        }
+        // 2026-11-29 第二轮 P1：FAKE_VERIFY——验证宣称必须绑定硬证据
+        if (cfg.verifyEvidenceEnabled !== false && _abFixes(cfg)) {
+          try {
+            const vc = verifyEvidence.checkClaim(s.sid || '', String(s.last?.body || ''),
+              s.lastRealResult?.result || null, s.step || 0)
+            if (vc.fake && vc.message) {
+              s.pendingTruthCorrection = (s.pendingTruthCorrection || '') + '\n' + vc.message
+            }
+          } catch { /* 验证证据校验失败不影响主流程 */ }
         }
         // 防线2：抓取 reasoning 里"发现问题但未修复"的线索，供压缩存档强制保留
         try { captureOpenCorrection(s) } catch { /* 纠错抓取失败不影响主流程 */ }
@@ -1920,20 +1964,58 @@ export function apply(ctx, config) {
               s.healInjectedThisTurn = s.healInjectedThisTurn || 0
               s.healInjectedTotal = s.healInjectedTotal || 0
               trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'tool_failure', tool: f.tool, code: f.code, step: s.step })
+            } else if (f && cfg.verifyEvidenceEnabled !== false && _abFixes(cfg)) {
+              // 2026-11-29 第二轮 P1：UNKNOWN 码兜底——healer 对未知码返回 null 时不自愈。
+              const _hint = _unknownCodeHint(f.code, f.tool)
+              if (_hint && !s.pendingInject) {
+                s.pendingInject = _hint
+                trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'unknown_code_fallback',
+                  tool: f.tool, code: f.code, step: s.step })
+              }
             }
           } catch { /* 失败钩子绝不阻断主流程 */ }
         }
         // ── 2026-11-29 P0-1：断路器结果阶段（成功复位 / 失败分类）──
         // 用真实 tool_result 判定，不扫模型正文——项目铁律：只认执行动作不扫内容。
-        if (cfg.toolBreakerEnabled !== false) {
+        if (cfg.toolBreakerEnabled !== false && _abFixes(cfg)) {
           try {
             const c0 = s.trail.filter((x) => x.kind === 'call').pop()
             const toolName = String(event.data?.name || c0?.name || '')
             if (toolName) {
               const isErr = event.data?.message?.isError === true || event.data?.isError === true
               const errContent = blocksText(event.data?.message?.content)
-              breaker.check(toolName, c0?.fullArgs || c0?.args || {},
+              const _bRes = breaker.check(toolName, c0?.fullArgs || c0?.args || {},
                 isErr ? { isError: true, content: errContent } : { ok: true }, s.sid || '', s.step || 0)
+              // 2026-11-29 第二轮 P0：目标等价预算——read/pwsh/glob 访问同一目标算同一逻辑调用。
+              // 补断路器盲区：UNPRODUCTIVE（空结果/超时）独立预算；换工具访问同目标计入尝试。
+              if (cfg.targetEquivEnabled !== false && _abFixes(cfg)) {
+                const _fk = targetEquiv.targetKey(toolName, c0?.fullArgs || c0?.args || {})
+                if (_fk) {
+                  if (!isErr) targetEquiv.onSuccess(s.sid || '', _fk)
+                  else {
+                    const _te = targetEquiv.budgetCheck(s.sid || '', _fk, {
+                      tool: toolName,
+                      deterministic: _bRes?.errorClass === 'deterministic',
+                      result: event.data,
+                    }, s.step || 0)
+                    if (_te.decision === 'block' && !s.pendingInject) {
+                      // 2026-11-29 第二轮 P2：注入时机——模型即将下结论时不打断（INJ_INTERRUPT）
+                      const _timing = gateAudit.interruptTiming(s.step || 0, {
+                        aboutToConclude: /(总之|结论|完成|到此为止|总结)/.test(String(s.last?.body || '').slice(-120)),
+                        toolPending: false,
+                      })
+                      if (_timing.ok) {
+                        s.pendingInject = _te.reason
+                        trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'target_equiv_block',
+                          tool: toolName, step: s.step, cls: _te.class, count: _te.count })
+                      } else {
+                        trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'inject_deferred',
+                          step: s.step, reason: _timing.reason })
+                      }
+                    }
+                  }
+                }
+              }
               // 2026-11-29 P0-2：存真实回执，供下一轮 assistant 正文校验（时序：结果先到，正文后说）
               s.lastRealResult = {
                 tool: toolName,
@@ -1941,12 +2023,20 @@ export function apply(ctx, config) {
                 step: s.step || 0,
               }
               // 2026-11-29 P0-2：框架写行动账本（真实回执，非模型自述）
-              if (cfg.actionLedgerEnabled !== false) {
+              if (cfg.actionLedgerEnabled !== false && _abFixes(cfg)) {
                 ledger.record(s.sid || '', {
                   step: s.step || 0, tool: toolName,
                   args: String(c0?.fullArgs || c0?.args || ''),
                   ok: !isErr,
                   note: isErr ? errContent.slice(0, 100) : '',
+                })
+              }
+              // 2026-11-29 第二轮 P2：拦截后观察模型是否"做对了"（假阳性审计）
+              if (cfg.gateAuditEnabled !== false && _abFixes(cfg) && !isErr) {
+                gateAudit.recordAftermath(s.sid || '', s.step || 0, {
+                  producedWrite: ['write', 'edit', 'apply_patch'].includes(toolName),
+                  switchedStrategy: !!s.pendingHeal,
+                  endedWithReport: false,
                 })
               }
             }
@@ -2260,7 +2350,7 @@ export function apply(ctx, config) {
             if (ep) {
               let epText = ep.text
               // 2026-11-29 P1-3：结构化三要素（字段名/期望格式/实际值）+ 建议路径
-              if (cfg.structuredErrorsEnabled !== false && ep.type === 'path-missing') {
+              if (cfg.structuredErrorsEnabled !== false && _abFixes(cfg) && ep.type === 'path-missing') {
                 try {
                   let fa = {}
                   try { fa = JSON.parse(String(c?.fullArgs || c?.args || '{}')) || {} } catch {}
@@ -3229,7 +3319,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       // ── 2026-11-29 P0-2：行动账本 + 事实校正注入 ──
       // 账本置上下文（框架写事实，非模型自述）；注入预算内才发，超预算只记 trace。
       try {
-        if (cfg.actionLedgerEnabled !== false && (s.step || 0) > 0
+        if (cfg.actionLedgerEnabled !== false && _abFixes(cfg) && (s.step || 0) > 0
             && (s.step % (cfg.actionLedgerInjectEverySteps || 4) === 0)) {
           const ledgerText = ledger.render(s.sid || '')
           if (ledgerText && (s.injectionTokensThisTurn || 0) < (cfg.maxInjectionTokensPerTurn || 1200)) {
@@ -3668,6 +3758,26 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           if (cur) parts.push('② 当前项：' + String(cur.content).slice(0, 60))
           if (rej.length) parts.push('③ 已排除：' + rej.join('｜'))
           parts.push('④ 下一步：在思考里列出 2-3 个候选动作，评估哪个对完成目标收益最高，再选一个执行。')
+          // ── 2026-11-29 P0：ReflAct 状态-目标对齐（治 INTENT_DRIFT）──
+          // 论文 EMNLP 2025 arXiv:2505.15182：仅改 prompt +27.7%，消融证明必须显式表达
+          // "当前状态 M 与目标 G 的关系"（仅口述状态或仅口述目标收益甚微）。
+          // 现有 driftSignal 只检测"用户改需求"，检测不到模型自己跑偏——本段补上。
+          if (cfg.reflactAlignEnabled !== false && _abFixes(cfg) && s.initial && (s.step || 0) >= 4) {
+            try {
+              const _facts = ledger.facts(s.sid || '')
+              const _state = '已完成' + _facts.done.length + '步、失败' + _facts.failed.length + '步'
+              parts.push(replanner.thinkingTemplate(String(s.initial).slice(0, 120), _state))
+              trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'reflact_align',
+                step: s.step, done: _facts.done.length, failed: _facts.failed.length })
+            } catch { /* ReflAct 注入失败不影响主流程 */ }
+          }
+          // 2026-11-29 第二轮 P2：VERIFY_NO_CHANNEL——主动告知代执行验证通道
+          if (cfg.executorEnabled && cfg.gateAuditEnabled !== false && _abFixes(cfg)) {
+            try {
+              const _hint = gateAudit.injectHint(s.sid || '', 'verify')
+              if (_hint) parts.push(_hint)
+            } catch { /* 提示失败不影响主流程 */ }
+          }
           // A/B 干预层：把捕获的高置信反思即时回注（不等 compaction），默认关。
           // 只有验证通过的候选才回注——无验证的反思会把对的改错（arXiv:2310.01798）。
           if (_abInject(cfg) && Array.isArray(s.reflectionCandidates) && s.reflectionCandidates.length) {
