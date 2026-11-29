@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [ORPHAN_MECHANISMS_AUDIT_20261130.md](ORPHAN_MECHANISMS_AUDIT_20261130.md) | **孤儿机制审计** | **3路审计：最大孤儿=Verifier验收员(文档宣称落地代码0实现工具0调用)+4死开关+5零接线模块+34零引用py；45种打点无定向消费者；s1假数据89%→3.8%旧认知反转** |
 | [TOOL_FAILURE_FIXES_APPLIED_20261130.md](TOOL_FAILURE_FIXES_APPLIED_20261130.md) | **失败解法落地** | **P0放宽healer预算+FS_STALE文案/P1路径fuzzy生成器+目录树工具/P2差异熔断(猜路径3次断锚点10次)；45新单测+7回归全绿；dsh重启生效；效果待真实会话A/B** |
 | [TOOL_FAILURE_SOLUTIONS_20261130.md](TOOL_FAILURE_SOLUTIONS_20261130.md) | **read/edit失败解法** | **3路一致否决0.6B(BFCL 23.93%/显存装不下/比fuzzy慢150-1000x)；本地healer已有效84%但只覆盖64%；P0调healer预算+补FS_STALE文案，P1装dsh-fff补suggestions生成者** |
 | [POWERSHELL_VERSION_CHECK_20261130.md](POWERSHELL_VERSION_CHECK_20261130.md) | **PS版本核查** | **7.7.0已装且dsh的pwsh已在用，trace653次0失败；read12.3%/edit14.9%才是失败大户；pwsh是Store alias但dsh源码已用lstatSync正确处理不回退** |
