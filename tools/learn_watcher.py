@@ -290,13 +290,48 @@ def consolidate(state):
 
 
 def digest_deep_only(state):
-    """无新数据时的巩固：只跑离线索引/诊断，不跑依赖新事件的沉淀脚本。"""
-    consolidate(state)
+    """v2（2026-11-29）：保留函数但不再无条件调用——零新增零动作。"""
+    return None
+
+
+# ── Self-Harness v2 阶段 1（2026-11-29）：水位触发 + 循环开关 + 三级分诊 ──
+# 纪律：零新增完全休眠（不扫盘/不提案/不启动 35B）；人只管 _harness_loop.json 的 running。
+try:
+    import harness_loop as _HL
+except ImportError:
+    _HL = None
+
+
+def _v2_gate(state, new_hits, new_outcomes):
+    """返回 (是否继续做提案, 决策记录)。沉淀层（crit_hit 结算）不受影响，照常做。"""
+    if _HL is None:
+        return False, {'skip': 'harness_loop_module_missing'}
+    loop = _HL.load_loop()
+    if not loop.get('running'):
+        return False, {'skip': 'loop_paused'}
+    # 从新数据提取失败签名；trace 全量读在本轮稍后做，这里先用 pending/outcome 的 kind
+    sigs = _HL.extract_signatures(list(new_hits) + list(new_outcomes))
+    dec = _HL.should_wake(state, sigs, len(new_hits) + len(new_outcomes), loop=loop)
+    state['v2_last_decision'] = dec
+    return dec.get('wake', False), dec
 
 
 def one_round(state):
     hits, state['pending_offset'] = read_new(PENDING, state.get('pending_offset', 0))
     outcomes, state['outcome_offset'] = read_new(OUTCOME, state.get('outcome_offset', 0))
+    # v2：零新增 → 立即返回，不读 trace、不巩固、不提案（消除定时扫盘浪费）
+    if not hits and not outcomes:
+        # v2：零新增留痕（可审计），但绝不读 trace / 不巩固 / 不提案
+        state['v2_last_decision'] = {'reason': 'no_new_data', 'wake': False}
+        state['v2_propose'] = False
+        if state.get('runs', 0) % 100 == 0:
+            log('[v2] idle: no new data, skip entirely (no scan / no digest)')
+        state['runs'] = state.get('runs', 0) + 1
+        save_state(state)
+        return
+    # v2：水位+开关门控（提案层）；沉淀层照常，但 deep 巩固只在有新数据时才可能跑
+    _propose, _dec = _v2_gate(state, hits, outcomes)
+    state['v2_propose'] = bool(_propose)
     # A0 filter: load blacklist
     _blacklist = _load_test_sids()
     # trace 全量读（crit_hit 结算需要历史窗口；文件 8MB 轮转前全读成本可接受）
@@ -316,17 +351,19 @@ def one_round(state):
         pass
 
     runs = state.get('runs', 0)
-    deep = (runs % CONSOLIDATE_EVERY == 0)
-    log(f'[round] new_hits={len(hits)} new_outcomes={len(outcomes)} trace_rows={len(trace_rows)}'
-        + (' [deep]' if deep else ''))
+    # v2：deep 巩固改为"有新数据 + 水位达标 + 每 CONSOLIDATE_EVERY 轮"，
+    # 不再无新数据空转（原第 328 行 digest_deep_only 已禁用）。
+    deep = bool(state.get('v2_propose')) and (runs % CONSOLIDATE_EVERY == 0)
+    log(f'[v2 round] new_hits={len(hits)} new_outcomes={len(outcomes)} trace_rows={len(trace_rows)}'
+        + (' [deep]' if deep else '')
+        + f" propose={state.get('v2_propose')} reason={state.get('v2_last_decision',{}).get('reason','')}")
 
-    # 事件驱动层：只有新数据才结算 + 跑轻量沉淀脚本（skill_draft / crit_revision / trace_timeline）
-    if hits or outcomes:
-        settle_crit_hits(state, hits, outcomes, trace_rows)
-        digest(state, deep=deep)
-    elif deep:
-        # 无新数据也要周期性巩固（索引/诊断），但不跑轻量沉淀脚本
-        digest_deep_only(state)
+    # 沉淀层：有新数据照常结算（不受开关影响——学习信号只进隔离区，ADR-0017）
+    settle_crit_hits(state, hits, outcomes, trace_rows)
+    digest(state, deep=deep)
+    # 提案层：阶段 1 只做门控 + trace，不真正启动 35B（阶段 2 接异族 reviewer 后再开）
+    if state.get('v2_propose'):
+        log('[v2] propose gate PASSED — 阶段1仅记录，阶段2接入 proposer/reviewer')
 
     state['last_digest'] = f"{state.get('pending_offset',0)}:{state.get('outcome_offset',0)}"
     state['runs'] = runs + 1
