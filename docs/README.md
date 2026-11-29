@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [REMAINING_ERROR_TYPES_20261129.md](REMAINING_ERROR_TYPES_20261129.md) | **未修复清单** | **11类分三层：A已覆盖4类/B部分覆盖6类/C无机制1类(INTENT_DRIFT只检测用户改需求检测不到模型跑偏)；PROBE_LOOP新批次仍最多因断路只拦确定性失败** |
 | [THREE_FIXES_IMPLEMENTED_20261129.md](THREE_FIXES_IMPLEMENTED_20261129.md) | **三方案落地** | **断路器+框架账本+真值校验+结构化错误全实现；43单测PASS、15会话0冻死、真值校验抓到真实幻觉；含两个误拦bug修复记录** |
 | [COMMUNITY_PAPER_SURVEY_20261129.md](COMMUNITY_PAPER_SURVEY_20261129.md) | **社区论文调研** | **4路交叉验证：外部watchdog+框架写账本+工具真值校验四路全中；证伪模型自省(ICLR24 95.5→89.0)；10条反模式+ROI排序+A/B设计** |
 | [ERROR_SUMMARY_ALL_20261129.md](ERROR_SUMMARY_ALL_20261129.md) | **错误全景** | **183会话11类错误系统总结：前3类占84%、硬停59/73伴随探测回圈、新类型RECALL_BLIND/INTENT_DRIFT+候选工具失败幻觉** |
