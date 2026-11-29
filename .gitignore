@@ -5,3 +5,9 @@ __pycache__/
 # 分类器服务/插件运行时日志
 **/classifier-autostart.log
 **/classifier-service.log
+
+# runtime state (v2 stage1)
+_learn_watcher.log
+_learn_watcher_state.json
+tools/_learn_watcher.log
+tools/_learn_watcher_state.json
