@@ -93,6 +93,16 @@ structuredErrorsEnabled: true, adaptiveReplanEnabled: true, replanBudget: 3
 - **真值校验只覆盖明确矛盾**：模糊叙述（如"我需要看看"）不触发，避免误报；只覆盖工具结果回执，
   不覆盖模型对"写文件声称"的校验（已有 `checkFileClaims` 另管）。
 
+### 2.4 生产隐患：`_ab_mode.json` 残留（本次抓到并清除）
+
+全量检查发现 runner 每次结束把 `_ab_mode.json` 写成 `off`（时间戳 08:58:40）。
+由于 `_abMode()` 存在时**强制覆盖** cfg 默认，这会静默关掉刚启用的回注（ADR-0020）。
+处理：删除文件（备份 `.bak-20261129-final`）+ 重启 dsh 清 mtime 缓存。
+验证：`loadedAt 2026-11-29T01:01:25Z`，inject/mining/breaker/ledger/truth 全 True。
+
+**运维提醒**：以后每次跑 `ab_randomized_runner.py` 后必须检查并删除 `_ab_mode.json`，
+否则生产配置被覆盖——建议在 runner 结束时自动清理（待办）。
+
 ## 五、落地文件清单
 
 新增：

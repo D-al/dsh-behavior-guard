@@ -214,8 +214,14 @@ def main():
             if s: seen.add(s)
             merged.append(r)
         json.dump(merged, open(RESULT,'w',encoding='utf-8'), ensure_ascii=False, indent=2)
-    set_mode('off')  # 实验结束恢复默认（生产安全）
-    print('完成，模式已恢复 off')
+    # 2026-11-29 修：原来是 set_mode('off')，但生产默认已改为 inject=true（ADR-0020）。
+    # 写 off 会强制覆盖 cfg 默认、静默关掉回注——改为删除 mode 文件，回退到 cfg 默认。
+    try:
+        if os.path.exists(MODE_FILE):
+            os.remove(MODE_FILE)
+        print('完成，模式文件已清除（回退到 cfg 默认）')
+    except OSError as e:
+        print('完成，但模式文件清理失败：' + str(e))
 
 if __name__ == '__main__':
     main()
