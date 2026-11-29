@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [INTERNALIZED_CORRECTION_20261129.md](INTERNALIZED_CORRECTION_20261129.md) | **内化纠正调研** | **2路调研：绿灯内化过程(Wait/我需要)/红线内化结论；所有权盲点64.5%=内化关掉纠错通路；误报内化88.6%不可逆；本地自述句闸门可能反效果且未验证** |
 | [SELF_HARNESS_V2_STAGE1_RESULT_20261129.md](SELF_HARNESS_V2_STAGE1_RESULT_20261129.md) | **阶段1落地** | **水位触发+开关+三级分诊已上线；22单测PASS、零新增实测idle留痕、watcher重启生效、既有回归91PASS；ADR-0022** |
 | [SELF_HARNESS_V2_THRESHOLD_REVIEW_20261129.md](SELF_HARNESS_V2_THRESHOLD_REVIEW_20261129.md) | **Self-Harness v2** | **用户三修正：水位触发替定时(零新增零扫盘)+三级分诊(P0立即/P1顺带/P2归档)+异族Agent审替人审+人只管run/pause开关；gate管数字reviewer管意图** |
 | [CORRECTOR_SURVEY_20261129.md](CORRECTOR_SURVEY_20261129.md) | **纠正器调研** | **4路调研：生硬本质=无新信息仍纠正+无不改出口；指示性批评有效修正<2.1% vs 诊断式36.47%；Wait锚点降盲点89.3%；整体重述反而16-27%回退；P0加no_change+闭环翻转率埋点** |
