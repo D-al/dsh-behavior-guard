@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [LOOP_FIX_APPLIED_20261130.md](LOOP_FIX_APPLIED_20261130.md) | **复读修复落地** | **会话级熔断(pre-execute deny到用户新指令)+继续不得覆盖目标+criticRejected重置修对对象+带具体评审维度+FEP解耦；21单测全绿；实测step3warn→step5stop→loop_circuit_open→turn/end blocked** |
 | [LOOP_POSTMORTEM_20261130.md](LOOP_POSTMORTEM_20261130.md) | **复读循环复盘** | **21:26后空转1h20m：成功态循环(83/91调用成功)让失败驱动守卫全休眠；step_hard_stop只挡单步；intent_drift以继续覆盖目标；criticRejected重置清错对象；已刹停重启** |
 | [VERIFIER_BUGFIX_ALL_20261130.md](VERIFIER_BUGFIX_ALL_20261130.md) | **Verifier全修** | **3路排查修14bug含3个P0(err优先/多tag取最后/相对路径基准统一)+P1 verifyRan宽松置位漏触发+hash失效+预算只算真调；第三次实测sid完整中文正常spentLLM=True无循环** |
 | [VERIFIER_AND_FEEDBACK_APPLIED_20261130.md](VERIFIER_AND_FEEDBACK_APPLIED_20261130.md) | **Verifier+反馈落地** | **Verifier从兜底升级为present交付前真验收(三态只有PASS放行+复活verifyEnabled死开关+verifier_verdict打点)；反馈脚本抓到sid=session-数据质量问题(handoff/safety0%不可判定非失效)；38新单测+10回归全绿** |

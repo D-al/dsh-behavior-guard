@@ -342,6 +342,9 @@ const DEFAULTS = {
   hardStepStreak: 5,
   sameFileReadLimit: 3,
   hardStepGrace: 2,
+  // 2026-11-30 复盘 P0：会话级熔断——L2 触发后拒绝所有工具调用，
+  // 直到真实用户发新指令解除（单步 reject 挡不住"从不想结束"的成功态循环）
+  loopCircuitEnabled: true,
   // ── read 门控（2026-11-27，ACI 做法）──
   // SWE-agent 论文：把"有界文件视图"做进接口，而不是靠提示词劝阻。
   // 实测触发场景：改 1 个数值时同一文件被 read 37 次。
@@ -1473,6 +1476,16 @@ export function apply(ctx, config) {
     ctx.on('tools/pre-execute', async (exec, next) => {
       const st0 = String(exec?.agent?.session?.id || '').replace(/^session-/, '')
       const s0 = states.get(String(exec?.agent?.session?.id || '')) || {}
+      // ── 2026-11-30 复盘 P0：会话级复读熔断 ──
+      // 单步 reject 只能挡一步，模型下一步继续调工具。这里在工具执行前统一拦截，
+      // 直到真实用户消息解除——成功态循环（91% 调用成功）唯一能兜住的地方。
+      if (cfg.loopCircuitEnabled && s0.loopCircuitBroken) {
+        trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'loop_circuit_denied',
+          tool: exec?.name || '', step: s0.step, turn: s0.turn })
+        return { kind: 'deny', reason: '[harness 会话级熔断] 检测到长时间无实质进展的重复执行，'
+          + '已暂停所有工具调用，防止继续空转。请向用户说明当前卡在哪、需要什么决定；'
+          + '用户给出新的具体指令后会自动恢复。' }
+      }
       // ── 消歧门控（2026-11-27）：写操作前必须先明确目标文件 ──
       if (cfg.disambiguationEnabled && s0.ambiguousPaths?.length) {
         try {
@@ -1594,6 +1607,14 @@ export function apply(ctx, config) {
         s.sharedInjections = 0
         // 实验修复：硬闸门标记每轮重置（否则一个 turn 的 forceStop 污染后续所有 turn）
         s.forceStop = false; s.criticRejected = false; s.handoffBlocked = false
+        // 2026-11-30 复盘 P1：Critic 实际设置/清除的是 s.safetyFlags.criticRejected
+        // （3218 设置 / 1842 由真实写清除），旧代码只清 s.criticRejected → 清错对象，
+        // 标志粘滞导致每轮都注入空泛的"评审未通过"自述句。
+        if (s.safetyFlags) {
+          s.safetyFlags.criticRejected = false
+          s.safetyFlags.forceStop = false
+          s.safetyFlags.handoffBlocked = false
+        }
         s.criticAccepted = false  // S7: 每轮重置，防止一次ACCEPT永久关闭 Critic + D4
         s.criticLowConfidence = false  // 每轮重置，避免低置信标记永久触发 D4
         s.fepVerified = false; s.fepLastTarget = ''  // P0: FEP 结论每轮重置，防跨轮污染
@@ -1727,11 +1748,23 @@ export function apply(ctx, config) {
       if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
         const t = blocksText(event.data.content).trim()
         if (t && !t.startsWith('<system-reminder>')) {
+          // 2026-11-30 复盘 P0：真实用户新指令解除会话级熔断。
+          // 只有"有信息量"的指令才算新指令——"继续/嗯/好的"不算（否则模型自己能刷解除）。
+          const _substantive = t.length >= 12 && !/^(继续|嗯|好的|ok|okay|go on|yes)\s*[。.!！~～]*$/i.test(t)
+          if (_substantive && s.loopCircuitBroken) {
+            s.loopCircuitBroken = false
+            trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'loop_circuit_reset',
+              step: s.step, reason: '真实用户新指令' })
+            info('[loop-circuit] RESET by substantive user message')
+          }
           if (!s.initial) s.initial = t.slice(0, 400)
           s.latest = t.slice(0, 1000)
-          if (cfg.frameEnabled) s.frame.goal = t.slice(0, 300)
-          if (cfg.bdiEnabled) { s.bdi.goal = t.slice(0, 250); s.bdi.updatedAt = Date.now() }
-          s.goalRestatedStep = s.step  // M3反模式匹配：目标重述时机锚点
+          // 2026-11-30 复盘 P1：无信息量 latest（继续/嗯/好的）不得覆盖原始目标
+          if (_substantive) {
+            if (cfg.frameEnabled) s.frame.goal = t.slice(0, 300)
+            if (cfg.bdiEnabled) { s.bdi.goal = t.slice(0, 250); s.bdi.updatedAt = Date.now() }
+            s.goalRestatedStep = s.step  // M3反模式匹配：目标重述时机锚点
+          }
           // 阶段边界：显式切卡指令 → 下一 turn 注入分隔符（确定性，不靠模型自省）
           if (cfg.phaseBoundaryEnabled && s.turn > 1 &&  // 首轮(turn=1)没有"上一张卡"，不注入
               /(下一张卡|继续推进|下一个任务|继续做|新任务)/.test(t) &&
@@ -3025,9 +3058,10 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         // 其后的 verify-on-stop / handoff-gate 永远不执行（实测 6 次闸门全部止步于此，
         // diag_turnstop 零输出）。改法：在闸门之前先结算 verifyFail，并入 hardFlags 统一处理。
         try {
-          // P0 能力错配修复：FEP 已判 verified:true（会话 8102ed55 实证）或 grep 验证已通过，
-          // 不再强制重复验证——原逻辑制造 5+ 步无效循环并触发 step_hard_stop。
-          const _fepVerified = !!(state.fepVerified || state.stateReadbackOk)
+          // 2026-11-30 复盘 P2：FEP converged 只表示"文件写进去了"，不等于"任务已验证"。
+          // 实测该会话 22 次 converged:true 污染 verified:true（done:0/rejected:4 却显示已验证），
+          // 导致 verify-on-stop 全程休眠。解耦：只有确定性状态回读(stateReadbackOk)可跳过。
+          const _fepVerified = !!state.stateReadbackOk
           if (cfg.verifyOnStopEnabled && state.writeCalls > 0 && !state.verifyRan && !_fepVerified &&
               (state.verifyOnStopCount || 0) < cfg.maxVerifyOnStopSteers) {
             state.verifyOnStopCount = (state.verifyOnStopCount || 0) + 1
@@ -3075,7 +3109,14 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           // 依据：① IHEval 开源模型指令冲突仅 48% 准确率 ② 项目实测 16 次祈使句拦截 7 次纯文本收尾
           // ③ 模板锚点会检测 '[harness' 前缀并切换到纠正态自述句锚点（必须保留该前缀）
           // 原则：第一人称、陈述事实、表达自己的判断；不下命令、不假设未发生的事。
-          const flagText = hardFlags.join('；')
+          let flagText = hardFlags.join('；')
+          // 2026-11-30 复盘 P1：评审未通过时带上 Critic 的具体失败维度——
+          // 原文案只有"产物评审未通过"，模型不知道改哪里，反复盲目重写同一文件。
+          if ((sf.criticRejected || state.criticRejected) && state.criticDetail) {
+            const cd = state.criticDetail
+            flagText += '（评审具体原因：' + (Array.isArray(cd.reasons) ? cd.reasons.join('；') : cd.reasons)
+              + '；建议修正：' + cd.fix + '）'
+          }
           const _expPhrase = anchorPhrase(n, flagText)
           const msg = _expPhrase || (n <= 2
             ? '我刚检查了一下：' + flagText + '，但产物还没真正改动。光写文字说明不算完成——我得直接改文件，或者跑一遍验证确认。'
@@ -3214,6 +3255,13 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           } else if (critic && critic.verdict === 'REJECT') {
             state.sharedInjections += 1
             state.criticRejected = true
+            // 2026-11-30 复盘 P1：存具体失败维度，避免后续闸门只注入空泛的
+            // "产物评审未通过"自述句（实测模型因此盲改 14 次同一文件）
+            state.criticDetail = {
+              reasons: Array.isArray(critic.reasons) ? critic.reasons.slice(0, 3) : String(critic.reasons || '').slice(0, 200),
+              fix: String(critic.fix || '补齐未达标项后重新交付').slice(0, 160),
+              at: state.step,
+            }
             if (!state.safetyFlags) state.safetyFlags = {}
             state.safetyFlags.criticRejected = true
             agent.steer(createSteeringMessage(
@@ -3876,6 +3924,14 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
               trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'step_hard_stop',
                 step: s.step, streak: _streak, reads: _worstN, file: _base })
               info('[step-hardbreak] L2 reject step=' + s.step + ' streak=' + _streak + ' reads=' + _worstN)
+              // 2026-11-30 复盘 P0：置会话级熔断——否则 reject 只挡单步，模型继续空转
+              if (cfg.loopCircuitEnabled) {
+                s.loopCircuitBroken = true
+                s.loopCircuitStep = s.step
+                trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'loop_circuit_open',
+                  step: s.step, streak: _streak, reads: _worstN, file: _base })
+                info('[loop-circuit] OPEN step=' + s.step + '（需真实用户新指令解除）')
+              }
               return { kind: 'reject', reason: '连续 ' + _streak + ' 步无改动，且 ' + _base + ' 已被读 ' + _worstN + ' 次' }
             }
           }
@@ -3996,7 +4052,16 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
                 stepsSinceGoal: s.step - (s.goalRestatedStep || 0),
                 controlCount: s.controlCount || 0 })
               if (drifted) s.lastIntentDriftStep = s.step
-              if (drifted) parts.push('⑤ 意图漂移：最新用户指令已偏离初始任务，以【最新指令】为准：' + String(s.latest).slice(0, 90))
+              // 2026-11-30 复盘 P1：原文案"以【最新指令】为准"在 latest 退化成"继续"时
+              // 会让 harness 主动用"继续"覆盖原始任务（实测 frame.goal 全程="继续"）。
+              // 改为：只有有信息量的新指令才优先，否则始终以初始任务为准。
+              if (drifted) {
+                const _latest = String(s.latest || '').trim()
+                const _substantiveLatest = _latest.length >= 12 && !/^(继续|嗯|好的|ok|okay|go on|yes)\s*[。.!！~～]*$/i.test(_latest)
+                parts.push(_substantiveLatest
+                  ? '⑤ 意图漂移：检测到有信息量的新指令，以【最新指令】为准：' + _latest.slice(0, 90)
+                  : '⑤ 意图漂移：当前"最新指令"无实质内容（如"继续"），**以初始任务为准**，不要被它带偏：' + String(s.initial || '').slice(0, 90))
+              }
             } catch { /* ignore */ }
           }
           // ⑥ 用户意图 BDI 已删（M3 价值复核 2026-11-22）：条件恒假且与 P0 存档重复。
