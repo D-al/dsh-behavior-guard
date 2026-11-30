@@ -2819,7 +2819,10 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
     return new Promise((resolve) => {
       try {
         const args = [cfg.verifyScript, product, criteria || '产物存在且内容完整准确']
-        execFile(cfg.pythonPath, args, { windowsHide: true, timeout: cfg.verifyTimeoutMs, maxBuffer: 1024 * 1024 },
+        // 2026-11-30 实测修复：verify_agent.py 输出 UTF-8 中文，execFile 默认按 latin1 解码
+        // 导致 reason 乱码（实测 "产物内容..." → "����..."）。显式指定 encoding:'utf8'。
+        execFile(cfg.pythonPath, args, { windowsHide: true, timeout: cfg.verifyTimeoutMs,
+          maxBuffer: 1024 * 1024, encoding: 'utf8' },
           (err, stdout, stderr) => {
             try {
               // verify_agent.py --json 输出 JSON；普通模式输出 [PASS]/[FAIL]/[INCONCLUSIVE] 行

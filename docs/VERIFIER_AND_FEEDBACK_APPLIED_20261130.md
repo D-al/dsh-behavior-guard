@@ -82,7 +82,40 @@ present 声明交付 + 无独立验收痕迹
 - ⚠ 风险：present 交付可能因此变慢；需观察是否引发"反复验收-失败"循环
 - ⚠ 未验证：真实 35B 会话里 verify_agent.py 的三态判定准确率
 
-## 五、产物
+## 五、端到端实测（2026-11-30 08:02–08:12）
+
+用会话桥发了两个"写文件 + 直接 present（禁止 verify/spawn）"的任务，
+**Verifier 真实触发了 2 次**——从"文档宣称"变成可观测事实：
+
+| # | 时间 | verdict | preScreen | reason | 效果 |
+|---|---|---|---|---|---|
+| 1 | 08:04:45 | **PASS** | false（真调 35B） | 中文**乱码**（28 个 U+FFFD） | 验收结论注入会话，模型收尾 |
+| 2 | 08:08:08 | **FAIL** | false | "产物路径越界，拒绝验收"（编码正常） | 模型**没直接收尾**，step 12 跑 pwsh 验证文件，之后才完成 |
+
+### 实测链路（第一次，完整证据）
+write → read → present → D4 present-gate 触发 → harness 自动跑 `runVerifyAgent()`
+→ `verifier_verdict` trace 出现 → `[harness 独立验收·PASS]` 注入会话（event seq 44/48）
+→ 模型看到后收尾（turn/end completed）。
+
+### 实测抓到并修复的 bug：中文乱码
+第一次 reason 是 `����...`——根因：`verify_agent.py` 输出**正确的 UTF-8**
+（直调验证："产物内容为完整标识符..."），但 node `execFile` 默认按 latin1 解码。
+**修复**：`execFile` 加 `encoding: 'utf8'`（index.mjs），同步运行版+重启。
+第二次实测 reason 乱码数 = **0**，修复生效。
+
+### 实测发现的新问题（未修，记录）
+第二次 verdict=FAIL 是因为模型传的产物路径是 `p/bench/_verifier_probe2.txt`
+（路径被截断，应为 `D:/Brain/workspace/bench/...`），`resolveSafePath` 判越界拒绝验收。
+**这是 Verifier 的正确行为**（无效路径必须拒绝），但暴露了 `lastProduct` 提取路径的 bug
+——属于既有问题，非本轮 Verifier 改造引入。
+
+### 实测验证了什么
+- ✅ Verifier 真实被调用、真实打点、真实影响决策（FAIL 阻止直接收尾，模型被迫去验证）
+- ✅ 编码修复生效
+- ✅ 三态里 FAIL 路径工作正常（INCONCLUSIVE/PASS 已由单测覆盖）
+- ⚠ 路径截断 bug 待修（lastProduct 提取）
+
+## 六、产物
 - 新模块 `tools/verifier.mjs` + `tools/test_verifier.mjs`（24 PASS）
 - 新脚本 `tools/guard_feedback_report.py` + `tools/test_guard_feedback.py`（14 PASS）
 - 产物 `bench/_guard_feedback.json`
