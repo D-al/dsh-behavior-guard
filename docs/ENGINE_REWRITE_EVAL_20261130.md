@@ -166,6 +166,35 @@
 - ❌ EAGLE3 训练、chunked prefill(batch=1)、NSA/MoBA/MLA(需重训)、FP4(Ada 无 Tensor Core)
 - ❌ moe-cache-cpu-share=1 直接上（已证伪端到端慢 2.4×，必须先扩 cache 再扫参）
 
+## 九、SSD/NVMe 卸载评估（2026-12-01 补充）
+
+### 本机实测硬约束
+- **E 盘实为 KIOXIA KBG40ZNS512G 492GB**（不是记忆里的 1.9T），PCIe3.0 x4 入门盘
+- 实测顺序读 **2450 MB/s** / 写 **1106 MB/s**；DDR4-3200 有效 **38-45 GB/s** → **SSD 慢 16 倍**
+- 专家权重访问模式是 1.72MB 随机块——SSD 随机读更慢
+
+### 三路调研一致结论：**不能带来质的飞跃，不实施**
+1. **llama.cpp 上游无 KV→NVMe 路径**：`--cache-ram` 严格 RAM-only；NVMe 相关 PR
+   #31469/#30772/#33235 全部关闭未合入；Hypura 仅 macOS/Metal；kvmem 是独立 fork
+2. **LMCache/FlexGen/vLLM KV connector 都挂 vLLM 生态**，llama.cpp 不实现该协议；
+   且实测单机单用户 SSD 反而更慢（LMCache 4K in/1K out：GPU 0.52s / CPU 0.55s / SSD 0.68s）
+3. **1M 上下文 KV 仅约 8.1GiB**（当前 96K 是 780MiB）——**64G DDR4 装得下**，
+   容量瓶颈是 430MiB 显存余量，不是 SSD。正确第二层是 CPU DRAM
+4. **逐 token decode 绝不能走 SSD**：1M ctx 每 token 读 8GiB KV，DRAM ~0.2s/token（5t/s），
+   NVMe ~1.3s/token（<1t/s）
+5. **Windows 无 GPUDirect Storage**（仅 Linux/Quadro/数据中心卡），NVMe→GPU 必经 CPU bounce buffer
+6. **WDDM 换页悬崖**：工作集超物理显存 → 1013x 降速（记忆里的"余量186必卡1-2t/s"正是此坑）
+
+### SSD 唯一有价值的场景（本机不适用）
+- 冷启动恢复超长前缀（8GiB/2.45GB/s≈3.3s vs 1M prefill 1000s+）
+- 跨会话长期缓存 / 高并发排队隐藏 SSD 延迟（vLLM 2×H100 并发>128 才 >2x 重算）
+- 本机是单会话 batch=1，无并发可隐藏延迟
+
+### 可试的"邻近方案"（非 NVMe）
+- `--cache-ram -1`：用 64G DDR4 做 KV prompt cache（当前 `--cache-ram 0` 关闭）
+  ——对重复上下文场景零成本有效，这是唯一值得试的
+- `--load-mode dio` + 模型放 E 盘：DirectIO 绕 page cache 省 RAM（权重层，非 KV）
+
 ## 七、诚实边界
 - 所有性能数字来自论文/社区实测，**本机未验证的都标注为"预期"**；必须 A/B 后采信
 - 阶段 1-4 的收益估计有不确定性，尤其 MoE cache 在 8G 卡上可能与社区 24G 卡结论相反
