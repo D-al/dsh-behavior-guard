@@ -1,0 +1,90 @@
+# Verifier 验收员真功能 + 反馈路径落地（2026-11-30 08:05）
+
+> 承接 ORPHAN_MECHANISMS_AUDIT_20261130.md，用户"验收员要实现真正的功能；补反馈路径"。
+> 结论先行：**Verifier 从"文档宣称"变成真实决策者——present 交付前自动执行独立验收，
+> 三态结论真实影响交付（只有 PASS 放行）；反馈路径脚本已产出可行动指标并立刻抓到一个数据质量问题。**
+
+## 〇、现状纠正（不是"零实现"，是"触发极窄"）
+
+审计时说"验收员代码 0 实现"过于绝对，实际核实：
+- `runVerifyAgent()` 函数**已实现**（index.mjs:2812，调 verify_agent.py，无历史、temperature=0）
+- 但只在 **spawn 验收子智能体连续超时** 时才作为兜底代执行（:4032）
+- 真实 trace 0 次 = 触发条件极窄，不是代码不存在
+- `verify_agent.py` 工具真实存在（tools/ + bench/ 各一份）
+
+## 一、Verifier 改造：从兜底到常规
+
+### 1.1 核心改动（index.mjs D4 present-gate）
+**原来**：present 交付时只 steer"你应该去验收"——模型听不听是它的事（无真实决策权）
+**现在**：harness 直接执行独立验收，结论影响交付：
+
+```
+present 声明交付 + 无独立验收痕迹
+  → ① 确定性预筛（产物不存在/空 → 直接 FAIL，不浪费 35B 调用）
+  → ② runVerifyAgent()（无对话历史、temperature=0、真实调 35B）
+  → ③ verifier_verdict trace 打点（之前完全没有）
+  → ④ 结论分叉：
+       PASS         → 标记 verifyRan，放行收尾
+       FAIL         → 拦截，要求修正后重新 present
+       INCONCLUSIVE → 拦截，明确"不等于 PASS"
+```
+
+### 1.2 新增模块 `tools/verifier.mjs`（可单测）
+- `preScreen()`：确定性预筛（无路径/不存在/不是文件/空文件 → FAIL）
+- `normalizeVerdict()`：只允许三态，异常/非法值/缺失一律 INCONCLUSIVE（fail-closed）
+- `canDeliver()`：**只有 PASS 放行**（INCONCLUSIVE 绝不当 PASS）
+- `canSpend()`：每会话最多 2 次独立验收（每次调 35B，成本控制）
+
+### 1.3 复活死开关
+`verifyEnabled`（审计确认为死配置）现在是 Verifier 总开关；新增 `verifierMaxPerSession`/`verifierTimeoutMs`
+
+### 1.4 兜底路径也补打点
+原有 spawn 超时代验收路径（:4032）也补 `verifier_verdict` trace（带 `via: 'spawn-timeout-fallback'`）
+
+## 二、反馈路径：`tools/guard_feedback_report.py`
+
+给审计出的高频孤儿 kind 补**效果分析**（不是只看计数），产出 `_guard_feedback.json`：
+
+| 指标 | 实测结果 |
+|---|---|
+| healer 自愈成功率 | **83.5%**（158 heal / 26 同类复发） |
+| d1_probe 后续动作率 | 90.0%（270 次） |
+| handoff 后续动作率 | 0.0%（213 次）⚠ sid 缺失，可信度低 |
+| safety_gate 后续动作率 | 0.0%（418 次）⚠ sid 缺失，可信度低 |
+| step_hard_warn 后续动作率 | 82.4%（170 次） |
+| evidence_cited 后续动作率 | 68.4%（335 次） |
+| 技能卡覆盖 | **2/11（18%）**——按 names 字段精确统计 |
+| verifier | 0（新功能未触发） |
+
+### 一个立刻抓到的数据质量问题
+初始报告显示 handoff/safety_gate 后续动作率 0%——**差点误判守卫失效**。
+排查发现这些 trace 的 sid 全是 `"session-"`（旧版截断 bug，记忆里记过），无法用 sid 配对。
+修正：无有效 sid 时用 60s 时间窗配对，并在报告里标注 `⚠N次sid缺失(可信度低)`。
+→ **0% 不是守卫无效，是数据不可判定**。这是反馈路径的第一份真实产出。
+
+## 三、验证（三层，按项目铁律）
+
+| 层 | 结果 |
+|---|---|
+| ① 运行版 index.mjs 真实打点 | ✅ `verifier_verdict`×2 / `_verifyPreScreen`×2，sha256 一致 |
+| ② 产物 mtime | ✅ `_guard_feedback.json` 07:58:10 新生成 |
+| ③ 真实 trace 触发 | ⚠ **尚未触发**——重启后无新会话，新打点没数据 |
+| 单测 | ✅ verifier 24 PASS + guard_feedback 14 PASS；既有 10 套回归全绿 |
+| 同步重启 | ✅ 2 文件 sha256 一致；harness=5/llama=2；无 mode 文件污染 |
+
+**诚实结论**：逻辑正确性和接线已验证，但**端到端效果未验证**——需要真实会话触发 present 交付闸门，
+看到 `verifier_verdict` trace 出现且结论真的拦截/放行，才能说"验收员真的在工作"。
+
+## 四、成本与风险
+- 每次独立验收调 35B 一次（max_tokens 3000，~10-20s）→ 预算限制每会话 2 次
+- 确定性预筛避免对空产物浪费 LLM
+- INCONCLUSIVE 严格不等于 PASS（防止"无法判定"被当通过）
+- ⚠ 风险：present 交付可能因此变慢；需观察是否引发"反复验收-失败"循环
+- ⚠ 未验证：真实 35B 会话里 verify_agent.py 的三态判定准确率
+
+## 五、产物
+- 新模块 `tools/verifier.mjs` + `tools/test_verifier.mjs`（24 PASS）
+- 新脚本 `tools/guard_feedback_report.py` + `tools/test_guard_feedback.py`（14 PASS）
+- 产物 `bench/_guard_feedback.json`
+- 改动 `index.mjs`（D4 present-gate 重写、兜底路径补打点、DEFAULTS 复活开关）
+- 同步运行版 + 重启 dsh

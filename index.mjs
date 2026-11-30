@@ -35,6 +35,9 @@ import { extractFailure, healHint, shouldInject } from './tools/tool_failure_hea
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-11-30：失败族熔断（猜路径3次熔断；锚点漂移只提示不熔断——Zenstory 实证）
 import { FailureFamilyBreaker as _FailureFamilyBreaker } from './tools/failure_family.mjs'
+// 2026-11-30：Verifier 独立验收员——从"文档宣称"变成真实决策者
+import { preScreen as _verifyPreScreen, normalizeVerdict as _normalizeVerdict,
+         canDeliver as _canDeliver, canSpend as _canSpendVerifier } from './tools/verifier.mjs'
 import { collectCorrectorInput as _collectCorrectorInput } from './tools/collect_corrector_input.mjs'
 import { buildTrailText as _buildTrailText } from './tools/build_trail_text.mjs'
 // 2026-11-29：工具级断路器 + 调用指纹（4路调研共识 P0-1）
@@ -249,7 +252,10 @@ const DEFAULTS = {
   // v3.2 自适应窗口：轨迹出现异常（FAIL/UNPRODUCTIVE）后审计加密到此间隔
   auditEveryStepsAnomaly: 4,
   // v3.2 代验收：spawn_teammate 验收 wait 连续超时 → 插件直接跑 verify_agent.py（三态环境判定）
+  // 2026-11-30：复活此开关——Verifier 从"仅超时兜底"升级为 present 交付前的真实独立验收
   verifyEnabled: true,
+  verifierMaxPerSession: 2,        // 独立验收预算（每次调 35B，成本高）
+  verifierTimeoutMs: 120000,
   verifyScript: 'D:/WorkBuddyWorkSpace/2026-10-13-20-41-43/bench/verify_agent.py',
   pythonPath: 'D:/Python/python.exe',
   verifyTimeoutMs: 120000,
@@ -3230,6 +3236,63 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         state.presentGateCount = (state.presentGateCount || 0) + 1
         state.presentGateTotal = (state.presentGateTotal || 0) + 1
         state.sharedInjections += 1
+
+        // 2026-11-30：Verifier 独立验收员真功能——不再只"提醒模型去验收"，
+        // harness 直接执行独立验收并让结论影响交付。做的人不能自己签字。
+        if (cfg.verifyEnabled !== false && _canSpendVerifier(state, { maxVerdictsPerSession: cfg.verifierMaxPerSession ?? 2 })) {
+          const snap = workspaceSnapshot(state)
+          const product = snap.product
+          const criteria = (Array.isArray(state.todos) ? state.todos : [])
+            .filter(t => /\[VERIFY\]/.test(String(t?.content || '')))
+            .map(t => String(t.content || '').replace(/^\[VERIFY\]\s*/, ''))
+            .join('；') || String(snap.goal || '').slice(0, 200) || '产物存在且内容完整准确'
+          // ① 确定性预筛：产物不存在/空 → FAIL，不浪费 35B 调用
+          const pre = _verifyPreScreen(product, { minProductChars: 1 })
+          let verdict, reason
+          if (pre) {
+            verdict = pre.verdict; reason = pre.reason
+          } else {
+            const safe = resolveSafePath(product)
+            if (!safe) {
+              verdict = 'FAIL'; reason = '产物路径越界，拒绝验收'
+            } else {
+              try {
+                const r = await runVerifyAgent(safe, criteria)
+                const norm = _normalizeVerdict(r)
+                verdict = norm.verdict; reason = norm.reason
+              } catch (e) {
+                verdict = 'INCONCLUSIVE'; reason = '验收执行异常: ' + String(e).slice(0, 100)
+              }
+            }
+          }
+          state.verifierVerdictsTotal = (state.verifierVerdictsTotal || 0) + 1
+          // 三态 trace（之前完全没有——这是验收员"不存在"的根因）
+          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'verifier_verdict',
+            verdict, reason: String(reason).slice(0, 200), product: String(product).slice(0, 120),
+            preScreen: !!pre, step: state.step, turn: state.turn })
+          info(`behavior-guard: [Verifier] 独立验收 ${verdict} — ${String(reason).slice(0, 60)}`)
+
+          // ② 结论影响决策：PASS 放行；FAIL/INCONCLUSIVE 拦截并要求修正
+          if (_canDeliver(verdict)) {
+            state.verifyRan = true  // 标记本轮已有独立验收痕迹，避免重复
+            agent.steer(createSteeringMessage(
+              '[harness 独立验收·PASS] 验收员（无对话历史、temperature=0）已按验收标准独立检查产物并判定通过。' +
+              '结论：' + String(reason).slice(0, 160) + '\n可以基于此事实收尾，无需再自我确认。',
+              'behavior-guard'))
+            return
+          }
+          agent.steer(createSteeringMessage(
+            '[harness 独立验收·' + verdict + '] 验收员判定未通过，不能直接交付。\n产物：' + String(product).slice(0, 120) +
+            '\n理由：' + String(reason).slice(0, 200) +
+            '\n' + (verdict === 'FAIL'
+              ? '请先按验收标准修正产物，修正后再次 present 触发独立验收。'
+              : '验收证据不足（可能产物被截断或标准不明确）——请补充可验证的产物证据后重新验收。') +
+            '\n注意：INCONCLUSIVE 不等于 PASS，不能当作通过。',
+            'behavior-guard'))
+          return
+        }
+
+        // 预算耗尽或未启用 → 回退到原来的提醒式闸门
         agent.steer(createSteeringMessage(
           '[harness 交付闸门] 你刚刚用 present 声明交付，但本轮没有独立验收痕迹（没有 spawn 验收者，也没有运行 verify_agent.py）。' +
           '做的人不能自己签字：实测里小模型自检只能把虚假完成率从 12.7% 降到 11.8%（同一盲区，自检无效）。' +
@@ -4031,6 +4094,11 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           }
           const res = await runVerifyAgent(absProduct, pv.criteria)
           if (res) {
+            const _nv = _normalizeVerdict(res)
+            trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'verifier_verdict',
+              verdict: _nv.verdict, reason: String(_nv.reason).slice(0, 200),
+              product: String(pv.product).slice(0, 120), preScreen: false,
+              via: 'spawn-timeout-fallback', step: state.step })
             info(`audit-loop: 代验收结论 ${res.verdict} — ${String(res.reason).slice(0, 80)}`)
             text = `[harness 代验收] 子智能体验收等待超时，系统已直接执行环境级验收（verify_agent.py，无历史、temperature=0）。\n产物：${pv.product}\n结论：${res.verdict}\n理由：${res.reason || '(无)'}\n${res.verdict === 'PASS' ? '验收通过——基于此事实收尾或继续后续步骤。' : res.verdict === 'FAIL' ? '验收未通过——请先修正产物，修正后再次触发独立验收。' : '无法判定——请补充产物证据后重新验收。'}`
           }
