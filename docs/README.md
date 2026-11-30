@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [VERIFIER_BUGFIX_ALL_20261130.md](VERIFIER_BUGFIX_ALL_20261130.md) | **Verifier全修** | **3路排查修14bug含3个P0(err优先/多tag取最后/相对路径基准统一)+P1 verifyRan宽松置位漏触发+hash失效+预算只算真调；第三次实测sid完整中文正常spentLLM=True无循环** |
 | [VERIFIER_AND_FEEDBACK_APPLIED_20261130.md](VERIFIER_AND_FEEDBACK_APPLIED_20261130.md) | **Verifier+反馈落地** | **Verifier从兜底升级为present交付前真验收(三态只有PASS放行+复活verifyEnabled死开关+verifier_verdict打点)；反馈脚本抓到sid=session-数据质量问题(handoff/safety0%不可判定非失效)；38新单测+10回归全绿** |
 | [ORPHAN_MECHANISMS_AUDIT_20261130.md](ORPHAN_MECHANISMS_AUDIT_20261130.md) | **孤儿机制审计** | **3路审计：最大孤儿=Verifier验收员(文档宣称落地代码0实现工具0调用)+4死开关+5零接线模块+34零引用py；45种打点无定向消费者；s1假数据89%→3.8%旧认知反转** |
 | [TOOL_FAILURE_FIXES_APPLIED_20261130.md](TOOL_FAILURE_FIXES_APPLIED_20261130.md) | **失败解法落地** | **P0放宽healer预算+FS_STALE文案/P1路径fuzzy生成器+目录树工具/P2差异熔断(猜路径3次断锚点10次)；45新单测+7回归全绿；dsh重启生效；效果待真实会话A/B** |

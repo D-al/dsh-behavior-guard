@@ -14,10 +14,20 @@
 
 原理：第二次独立调用（无对话历史、temperature=0），只看产物与标准。
 """
-import sys, json, urllib.request, os
+import sys, json, urllib.request, os, re
+
+# 2026-11-30 P1：显式 UTF-8 stdout（locale/PYTHONIOENCODING 非 UTF-8 时
+# print 中文会抛 UnicodeEncodeError → stdout 空 → harness 判 INCONCLUSIVE）
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+except Exception:
+    pass
 
 BASE = "http://127.0.0.1:8081"
 MAX_PRODUCT_CHARS = 4000
+# 三态严格匹配：只认首行的独立 token，空/未知一律 INCONCLUSIVE（fail-closed）
+VERDICT_RE = re.compile(r'^\s*(PASS|FAIL|INCONCLUSIVE)\b', re.IGNORECASE)
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
@@ -60,16 +70,28 @@ def main():
                 }).encode('utf-8'),
                 headers={"Content-Type": "application/json"})
             try:
-                resp = json.loads(urllib.request.urlopen(req, timeout=600).read())
+                resp = json.loads(urllib.request.urlopen(req, timeout=120).read())
+                # B3：响应结构异常纳入 try，避免未捕获 traceback / stdout 空
+                out = (resp["choices"][0]["message"].get("content") or "").strip()
             except Exception as e:
-                print("验收调用失败: %s" % e)
+                sys.stderr.write("验收调用/解析失败: %s\n" % e)  # B11：诊断走 stderr
                 sys.exit(2)
-            out = (resp["choices"][0]["message"].get("content") or "").strip()
-            first = out.splitlines()[0].strip().upper() if out else ""
-            verdict = "PASS" if first.startswith("PASS") else "FAIL"
-            if "INCONCLUSIVE" in first:
-                verdict = "INCONCLUSIVE"
-            reason = out.splitlines()[1].strip() if len(out.splitlines()) > 1 else out[:100]
+            # B1/B2：严格首行 token 匹配，优先级固定 INCONCLUSIVE > FAIL > PASS
+            # 空输出 / 非标准格式（**PASS** / 判定：PASS / OK）一律 INCONCLUSIVE，绝不误判 FAIL/PASS
+            lines = [l.strip() for l in out.splitlines() if l.strip()]
+            first = lines[0] if lines else ""
+            m = VERDICT_RE.match(first)
+            if not m:
+                verdict, reason = "INCONCLUSIVE", ("验收器输出无法解析: " + first[:80]) if first else "验收器输出为空"
+            else:
+                token = m.group(1).upper()
+                # B5：截断硬约束——产物被截断时，程序侧强制 INCONCLUSIVE，不依赖 LLM 自觉
+                if truncated and token == "PASS":
+                    verdict = "INCONCLUSIVE"
+                    reason = "产物被截断（前 %d 字符），禁止凭部分内容判 PASS" % MAX_PRODUCT_CHARS
+                else:
+                    verdict = token
+                    reason = "；".join(lines[1:3])[:200] if len(lines) > 1 else first[:100]
 
     if as_json:
         print(json.dumps({"verdict": verdict, "reason": reason, "product": path},

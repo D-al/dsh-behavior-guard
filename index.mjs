@@ -282,7 +282,8 @@ const DEFAULTS = {
   //       verify-gate / done gate 社区实践：完成判定必须由独立方或环境给出。
   presentGateEnabled: true,
   maxPresentGatePerTurn: 1,
-  maxPresentGatePerSession: 2,
+  // 2026-11-30 P2：必须 > verifierMaxPerSession，否则预算耗尽后 D4 完全不触发（fail-open）
+  maxPresentGatePerSession: 4,
   probePath: `${BENCH_DIR}/_agent_harness_loaded.json`,
   // CritBank：结构化失效教训库（零 LLM 成本的检索式注入；U-Fold 检索式上下文思路）
   critbankPath: `${BENCH_DIR}/critbank.json`,
@@ -2821,19 +2822,25 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         const args = [cfg.verifyScript, product, criteria || '产物存在且内容完整准确']
         // 2026-11-30 实测修复：verify_agent.py 输出 UTF-8 中文，execFile 默认按 latin1 解码
         // 导致 reason 乱码（实测 "产物内容..." → "����..."）。显式指定 encoding:'utf8'。
-        execFile(cfg.pythonPath, args, { windowsHide: true, timeout: cfg.verifyTimeoutMs,
+        // 2026-11-30 P0：timeout 改用 verifierTimeoutMs（原 verifyTimeoutMs 使该配置成死配置）
+        execFile(cfg.pythonPath, args, { windowsHide: true, timeout: cfg.verifierTimeoutMs ?? cfg.verifyTimeoutMs,
           maxBuffer: 1024 * 1024, encoding: 'utf8' },
           (err, stdout, stderr) => {
+            // P0-1：进程错误/超时/非零退出 → 一律 INCONCLUSIVE，绝不解析 stdout 里的 "[PASS] starting..." 片段
+            if (err) {
+              return resolve({ verdict: 'INCONCLUSIVE',
+                reason: '验收进程异常: ' + String(err.message || err).slice(0, 120) })
+            }
             try {
-              // verify_agent.py --json 输出 JSON；普通模式输出 [PASS]/[FAIL]/[INCONCLUSIVE] 行
               const out = String(stdout || '')
-              const j = out.indexOf('{')
-              if (j >= 0) {
-                try { return resolve(JSON.parse(out.slice(j, out.lastIndexOf('}') + 1))) } catch { /* fallthrough */ }
+              // P0-2：锚定行首取**最后一个**合法三态标记；防 "checking [PASS]\n[FAIL] final" 取第一个误放行
+              // 同时删掉原 JSON 猜测分支（reason 含 { } 会误触发解析）
+              const tags = [...out.matchAll(/^\s*\[(PASS|FAIL|INCONCLUSIVE)\]\s*(.*)$/gm)]
+              if (tags.length) {
+                const last = tags[tags.length - 1]
+                return resolve({ verdict: last[1], reason: String(last[2] || '').slice(0, 300) })
               }
-              const m = out.match(/\[(PASS|FAIL|INCONCLUSIVE)\]\s*(.*)/)
-              if (m) return resolve({ verdict: m[1], reason: m[2] })
-              resolve({ verdict: 'INCONCLUSIVE', reason: (err && err.message) || (stderr || out).slice(0, 100) })
+              resolve({ verdict: 'INCONCLUSIVE', reason: (stderr || out).slice(0, 120) || '验收器无有效判定' })
             } catch (e) { resolve({ verdict: 'INCONCLUSIVE', reason: String(e) }) }
           })
       } catch (e) { resolve({ verdict: 'INCONCLUSIVE', reason: String(e) }) }
@@ -3225,6 +3232,19 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       }
 
       // ── D4 present-gate：present 声明交付但本轮无独立验收痕迹（verify-gated completion）──
+      // 2026-11-30 P1：产物 hash 失效检查必须在 D4 条件**之前**——
+      // 否则 verifierPassedFlag=true 时进不了 D4 块，失效逻辑永不执行。
+      if (state.verifierPassedFlag && state.verifierPassed?.hash) {
+        try {
+          const _snapForHash = workspaceSnapshot(state)
+          const _safeForHash = resolveSafePath(_snapForHash.product)
+          const curHash = _safeForHash ? createHash('sha256').update(readFileSync(_safeForHash)).digest('hex').slice(0, 16) : ''
+          if (!curHash || curHash !== state.verifierPassed.hash) {
+            state.verifierPassedFlag = false
+            info(`behavior-guard: [Verifier] 产物 hash 变化/不可读，失效上一次 PASS`)
+          }
+        } catch { state.verifierPassedFlag = false }
+      }
       if (
         cfg.presentGateEnabled &&
         taskProfile(state).needsTreeCheck &&
@@ -3232,7 +3252,9 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         // 根治：Critic 是"产物质量评审"，不是"独立验收者"（spawn/verify_agent）。
         // 原 criticAccepted 放行把"评审通过"误当"独立验收通过"——一次 ACCEPT 关闭 D4。
         // 低置信 REJECT 降级为 UNCERTAIN 时，必须强制触发 D4 兜底。
-        (state.criticLowConfidence === true || (state.spawnedThisTurn !== true && state.verifyRan !== true)) &&
+        // 2026-11-30 P1：用独立字段 verifierPassedFlag，不再用 verifyRan
+        // （后者被 test_/pytest/语法检查等命令宽松置位，导致 D4 大量漏触发）
+        (state.criticLowConfidence === true || (state.spawnedThisTurn !== true && state.verifierPassedFlag !== true)) &&
         (state.presentGateCount || 0) < cfg.maxPresentGatePerTurn &&
         (state.presentGateTotal || 0) < cfg.maxPresentGatePerSession
       ) {
@@ -3246,38 +3268,51 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           const snap = workspaceSnapshot(state)
           const product = snap.product
           const criteria = (Array.isArray(state.todos) ? state.todos : [])
-            .filter(t => /\[VERIFY\]/.test(String(t?.content || '')))
-            .map(t => String(t.content || '').replace(/^\[VERIFY\]\s*/, ''))
-            .join('；') || String(snap.goal || '').slice(0, 200) || '产物存在且内容完整准确'
-          // ① 确定性预筛：产物不存在/空 → FAIL，不浪费 35B 调用
-          const pre = _verifyPreScreen(product, { minProductChars: 1 })
-          let verdict, reason
-          if (pre) {
-            verdict = pre.verdict; reason = pre.reason
+            .filter(t => /\[VERIFY\]/.test(String(t?.content || '')) && t?.status !== 'completed')
+            .map(t => String(t.content || '').replace(/\[VERIFY\]\s*/g, '').trim())
+            .filter(Boolean).join('；') || String(snap.goal || '').slice(0, 200) || '产物存在且内容完整准确'
+
+          // 2026-11-30 P0：先 resolveSafePath 再 preScreen——统一基准，消除
+          // "preScreen 通过但判越界"的自相矛盾（相对路径 p/bench/... 实测）。
+          const safe = resolveSafePath(product)
+          let verdict, reason, pre = null
+          if (!safe) {
+            verdict = 'FAIL'; reason = '产物路径不可解析或越界，拒绝验收'
           } else {
-            const safe = resolveSafePath(product)
-            if (!safe) {
-              verdict = 'FAIL'; reason = '产物路径越界，拒绝验收'
-            } else {
-              try {
-                const r = await runVerifyAgent(safe, criteria)
-                const norm = _normalizeVerdict(r)
-                verdict = norm.verdict; reason = norm.reason
-              } catch (e) {
-                verdict = 'INCONCLUSIVE'; reason = '验收执行异常: ' + String(e).slice(0, 100)
-              }
-            }
+            pre = _verifyPreScreen(safe, { minProductChars: 1 })
           }
-          state.verifierVerdictsTotal = (state.verifierVerdictsTotal || 0) + 1
-          // 三态 trace（之前完全没有——这是验收员"不存在"的根因）
-          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'verifier_verdict',
+          let spentLLM = false  // 只有真调 35B 才消耗预算（P1：预筛 FAIL 不该耗预算）
+          if (!pre && safe) {
+            try {
+              spentLLM = true
+              const r = await runVerifyAgent(safe, criteria)
+              const norm = _normalizeVerdict(r)
+              verdict = norm.verdict; reason = norm.reason
+            } catch (e) {
+              verdict = 'INCONCLUSIVE'; reason = '验收执行异常: ' + String(e).slice(0, 100)
+            }
+          } else if (pre) {
+            verdict = pre.verdict; reason = pre.reason
+          }
+          if (spentLLM) state.verifierVerdictsTotal = (state.verifierVerdictsTotal || 0) + 1
+
+          // PASS 时记录产物 hash 到独立字段（不污染 verifyRan——P1：避免下游误判"已验证"）
+          let pHash = ''
+          if (safe && _canDeliver(verdict)) {
+            try { pHash = createHash('sha256').update(readFileSync(safe)).digest('hex').slice(0, 16) } catch { /* ignore */ }
+          }
+          // 三态 trace（用完整 sid，P2：session- 截断无法配对）
+          trace({ ts: new Date().toISOString(), sid: sessionId, kind: 'verifier_verdict',
             verdict, reason: String(reason).slice(0, 200), product: String(product).slice(0, 120),
-            preScreen: !!pre, step: state.step, turn: state.turn })
+            preScreen: !!pre, spentLLM, productHash: pHash, via: 'present-gate',
+            step: state.step, turn: state.turn })
           info(`behavior-guard: [Verifier] 独立验收 ${verdict} — ${String(reason).slice(0, 60)}`)
 
           // ② 结论影响决策：PASS 放行；FAIL/INCONCLUSIVE 拦截并要求修正
           if (_canDeliver(verdict)) {
-            state.verifyRan = true  // 标记本轮已有独立验收痕迹，避免重复
+            state.verifierPassed = { hash: pHash, step: state.step, turn: state.turn }
+            state.verifierPassedFlag = true  // 独立字段，不碰 verifyRan
+            // 注：verifyRan 不再置位——它语义是"跑过验证命令"，与"独立验收"分开（P1）
             agent.steer(createSteeringMessage(
               '[harness 独立验收·PASS] 验收员（无对话历史、temperature=0）已按验收标准独立检查产物并判定通过。' +
               '结论：' + String(reason).slice(0, 160) + '\n可以基于此事实收尾，无需再自我确认。',
