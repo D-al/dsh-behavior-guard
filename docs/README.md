@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [ENGINE_PHASE23_RESULT_20261201.md](ENGINE_PHASE23_RESULT_20261201.md) | **阶段2+3否决** | **TRACE实证cache命中率仅23%物理锁死；fused KV dequant零收益且多吃160MiB显存(官方省480是3GPU kv-unified场景)；组合路径不可行；生产保持v1.1.0** |
 | [ENGINE_V111_UPGRADE_RESULT_20261130.md](ENGINE_V111_UPGRADE_RESULT_20261130.md) | **v1.1升级实测** | **编译7778397成功(338/338)；A/B decode+4~5%噪声内但total一致更快；切换主因228bug修复(prompt cache/CTRL_BREAK/named tool)；已切生产+回滚点备份** |
 | [ENGINE_REWRITE_EVAL_20261130.md](ENGINE_REWRITE_EVAL_20261130.md) | **引擎重写评估** | **5路调研结论：瓶颈是CPU内存带宽+8G显存墙非语言(Rust慢10%)；b12244早于v1.1缺token-aware parsing；24项错误67%是状态机/配置，重写引擎解决率0%；分6阶段方案(升级v1.1→MoE扫参→#31802→状态profile→质量层)** |
 | [LOOP_FIX_APPLIED_20261130.md](LOOP_FIX_APPLIED_20261130.md) | **复读修复落地** | **会话级熔断(pre-execute deny到用户新指令)+继续不得覆盖目标+criticRejected重置修对对象+带具体评审维度+FEP解耦；21单测全绿；实测step3warn→step5stop→loop_circuit_open→turn/end blocked** |
