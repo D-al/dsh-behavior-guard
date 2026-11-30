@@ -30,6 +30,11 @@ import path from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
 import { shouldClassify as s6ShouldClassify } from './tools/s6_signal_gate.mjs'
 import { detectPatternLock as s6PatternLock } from './tools/s6_pattern_guard.mjs'
+// 2026-12-01：验证契约单一真相源——所有 verified 判据统一走枚举，
+// 杜绝 10+ 散落 flag 用 OR 合成导致"verified:true 但 done:0/rejected:4"的自相矛盾
+import { VS as VERIFY_STATE, upgradeState as vsUpgrade, isVerified as vsIsVerified,
+         hasCommandEvidence as vsHasCommand, resetOnProductChange as vsResetOnChange,
+         migrateFromFlags as vsMigrate } from './tools/verification-state.mjs'
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
@@ -978,9 +983,12 @@ function workspaceSnapshot(s) {
     hasVerifyItem: todos.some((t) => /\[VERIFY\]/.test(String(t?.content || ''))),
     // 证据层
     evidence: Object.freeze([...verified]),
-    verifiedByLLM: !!(st.verifyRan || st.verifiedThisTurn || (st.verifyEvidence || 0) > 0),
-    verifiedDeterministic: st.stateReadbackOk === true,
-    verified: !!(st.verifyRan || st.verifiedThisTurn || (st.verifyEvidence || 0) > 0 || st.stateReadbackOk === true),
+    // 2026-12-01：统一读单一真相源。COMMAND（跑过命令）不再算 verified——
+    // 这正是"成功态循环里 verified:true 但 done:0/rejected:4"的根因。
+    verificationState: String(st.verificationState || vsMigrate(st)),
+    verifiedByLLM: vsIsVerified(st.verificationState) && st.verificationState !== VERIFY_STATE.INDEPENDENT,
+    verifiedDeterministic: st.verificationState === VERIFY_STATE.READBACK || st.verificationState === VERIFY_STATE.INDEPENDENT,
+    verified: vsIsVerified(st.verificationState),
     wrote: !!(st.wroteThisTurn || (st.writeCalls || 0) > 0),
     product: String(st.lastProduct || ''),
     // 排除层
@@ -1454,6 +1462,8 @@ export function apply(ctx, config) {
         wroteThisTurn: false, verifiedThisTurn: false, lastFrameParent: null,
         // S13: verifyEvidence 计数器（真实验证证据累积）
         verifyEvidence: 0,
+        // 2026-12-01：验证契约单一真相源（唯一对外 verified 判据）
+        verificationState: VERIFY_STATE.NONE,
         errorPlaybookCount: 0, errorPlaybookKind: {},
         changedFiles: [], stateBoardCount: 0,
         // P0 确定性状态回读门
@@ -1485,6 +1495,15 @@ export function apply(ctx, config) {
         return { kind: 'deny', reason: '[harness 会话级熔断] 检测到长时间无实质进展的重复执行，'
           + '已暂停所有工具调用，防止继续空转。请向用户说明当前卡在哪、需要什么决定；'
           + '用户给出新的具体指令后会自动恢复。' }
+      }
+      // ── 2026-12-01 S22 升级：禁用工具从"只提示"升级为"接口级 deny" ──
+      // 原实现只在 tool/call 事件后注入 steer（模型已经调完了），实测 web_fetch 仍被调用 4 次。
+      // pre-execute 是真正执行前的钩子——在这里 deny 才是硬拦截。
+      if (DISABLED_TOOLS.has(exec?.name)) {
+        const _repl = DISABLED_REPLACEMENTS[exec.name] || '查阅项目文档'
+        trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'disabled_tool_denied',
+          tool: exec.name, step: s0.step })
+        return { kind: 'deny', reason: '「' + exec.name + '」已在本项目禁用，调用被拦截。请改用：' + _repl }
       }
       // ── 消歧门控（2026-11-27）：写操作前必须先明确目标文件 ──
       if (cfg.disambiguationEnabled && s0.ambiguousPaths?.length) {
@@ -1617,7 +1636,7 @@ export function apply(ctx, config) {
         }
         s.criticAccepted = false  // S7: 每轮重置，防止一次ACCEPT永久关闭 Critic + D4
         s.criticLowConfidence = false  // 每轮重置，避免低置信标记永久触发 D4
-        s.fepVerified = false; s.fepLastTarget = ''  // P0: FEP 结论每轮重置，防跨轮污染
+        s.fepLastTarget = ''; s.fepLastProductHash = ''  // FEP 只记产物 hash，不再有 fepVerified
         // hardGateInjected 死字段已删除（safetyBlock 用 safetyBlockCount/safetyFlags 取代）
         // gap 补修：safetyFlags 跨轮持久（不清），只清本轮计数
         s.safetyBlockCount = 0
@@ -1628,6 +1647,9 @@ export function apply(ctx, config) {
         // verify-on-stop：本轮证据标志重置
         s.verifyRan = false
         s.verifyOnStopCount = 0
+        // 2026-12-01：验证契约每轮重置到 NONE（跨轮不继承证据）
+        // 注意：verifierPassed/hash 是会话级（D4 跨轮检查需要），不在这里清
+        s.verificationState = VERIFY_STATE.NONE
         // continuity P1 计数重置
         s.turnTodoInjections = 0
         s.controlCount = 0
@@ -1890,7 +1912,10 @@ export function apply(ctx, config) {
           //   → 模型被迫继续跑，形成假阳性循环。用步数当复杂度代理的经典误判。）
           if (callName === 'present') { s.presentCalled = true; s.delivered = true }
           if (callName === 'spawn_teammate') s.spawnedThisTurn = true
-          if (callName === 'pwsh' && fullArgs.includes('verify_agent')) s.verifyRan = true
+          if (callName === 'pwsh' && fullArgs.includes('verify_agent')) {
+            s.verifyRan = true
+            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
+          }
           // ── P1: 累积本轮写过的文件路径（给状态板用）──
           if (WRITE_TOOLS.has(callName)) {
             try {
@@ -1911,7 +1936,10 @@ export function apply(ctx, config) {
           const cmdTools = ['pwsh', 'bash', 'shell', 'exec', 'run_command', 'terminal']
           // P1-1：去掉裸 `-c\s` 与 `python -m`（装包/数据处理会误判为已验证）；
           // 只认明确的验证子命令（python -m pytest/unittest）或验证脚本/关键词。
-          if (cmdTools.includes(callName) && /(verify_agent|pytest|npm test|python -m\s+(pytest|unittest)|test_|回归|语法检查|编译)/i.test(fullArgs)) s.verifyRan = true
+          if (cmdTools.includes(callName) && /(verify_agent|pytest|npm test|python -m\s+(pytest|unittest)|test_|回归|语法检查|编译)/i.test(fullArgs)) {
+            s.verifyRan = true
+            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
+          }
           // 全部修好：端到端性能验证标记（speed_probe / P4 / P5 / projectlab）
           if (cmdTools.includes(callName) && /(speed_probe|projectlab|agentlab|replay_good|P[1-5]\b|端到端)/i.test(fullArgs)) s.e2eVerifiedThisTurn = true
           // S13-收紧：废弃 write+read 宽松规则（A1_6 假绿源头）。
@@ -1980,7 +2008,10 @@ export function apply(ctx, config) {
           // P0 修复：frame 证据只记自己的事，绝不写 verifyRan——
           // 否则本轮任何无关 read（尤其发生在写之前）都会短路 verify-on-stop / present-gate。
           // verifyRan 只由上方收窄后的命令型工具 + 写后读回逻辑置位。
-          if (VERIFY_TOOLS.has(cname)) { s.frame.evidence.push(cname); s.verifiedThisTurn = true }
+          if (VERIFY_TOOLS.has(cname)) {
+            s.frame.evidence.push(cname); s.verifiedThisTurn = true
+            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
+          }
           if (WRITE_TOOLS.has(cname)) s.wroteThisTurn = true
           if (cname === 'web_search' || cname === 'web_fetch') s.frame.provenance = 'external'
         }
@@ -2158,6 +2189,7 @@ export function apply(ctx, config) {
             if (en === 'edit' && !isErr && /has been updated successfully|updated successfully/i.test(txt)) {
               s.verifyRan = true
               s.verifiedThisTurn = true
+              s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
               trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'edit_is_verify', step: s.step })
             }
             if (isEdit && !isErr && txt.length > 600) {
@@ -2349,7 +2381,11 @@ export function apply(ctx, config) {
                 const exp = s.fepPending
                 const obs = {
                   fileExists: !!exp.target && existsSync(exp.target),
-                  verified: !!(s.verifyRan || s.verifiedThisTurn),
+                  // 2026-12-01：FEP 观测的 verified 也走单一真相源——
+                  // 原代码读 verifyRan||verifiedThisTurn，edit 成功后就 true，
+                  // 与 converged 一起制造"verified:true 但 done:0"的假象。
+                  verified: vsIsVerified(s.verificationState),
+                  verificationState: String(s.verificationState || VERIFY_STATE.NONE),
                   status: 'OK',
                 }
                 const deviations = []
@@ -2373,8 +2409,13 @@ export function apply(ctx, config) {
                 // P0 能力错配修复：FEP 结论只记 trace、不存 state，导致 verify_on_stop
                 // 看不到 verified:true 而强制重复验证（会话 8102ed55 实证 5+ 步无效循环）。
                 // 这里把结论写回 state，让后续守卫能承接。
-                s.fepVerified = cycle.converged === true && deviations.length === 0
+                // 2026-12-01：FEP converged 只表示"文件落盘+内容有变化"，
+                // 绝不写入验证状态——验证契约只认 READBACK/INDEPENDENT。
+                // 这里只记产物 hash 供进度账本用，不再设 fepVerified。
                 s.fepLastTarget = exp.target
+                if (obs.fileExists) {
+                  try { s.fepLastProductHash = createHash('sha256').update(readFileSync(String(exp.target))).digest('hex').slice(0, 16) } catch { /* ignore */ }
+                }
                 // 偏差进 pendingLearn 队列——B 段 watcher 消费，沉淀到 CritBank/技能草稿
                 if (deviations.length && s.appendPendingLearn) {
                   s.appendPendingLearn({
@@ -3289,6 +3330,13 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           const curHash = _safeForHash ? createHash('sha256').update(readFileSync(_safeForHash)).digest('hex').slice(0, 16) : ''
           if (!curHash || curHash !== state.verifierPassed.hash) {
             state.verifierPassedFlag = false
+            // 2026-12-01：产物变更 = 验证产物已失效，单一真相源必须回退到 NONE。
+            // 不能只清 verifierPassedFlag——否则 verificationState 还停在 INDEPENDENT，
+            // 对外 verified:true 与产物实际状态矛盾（今天循环的根因模式）。
+            state.verificationState = vsResetOnChange(state.verificationState, state.verifierPassed.hash, curHash)
+            trace({ ts: new Date().toISOString(), sid: sessionId, kind: 'verification_state_reset',
+              from: VERIFY_STATE.INDEPENDENT, to: state.verificationState,
+              oldHash: state.verifierPassed.hash, newHash: curHash || '(unreadable)', step: state.step })
             info(`behavior-guard: [Verifier] 产物 hash 变化/不可读，失效上一次 PASS`)
           }
         } catch { state.verifierPassedFlag = false }
@@ -3360,6 +3408,8 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           if (_canDeliver(verdict)) {
             state.verifierPassed = { hash: pHash, step: state.step, turn: state.turn }
             state.verifierPassedFlag = true  // 独立字段，不碰 verifyRan
+            // 2026-12-01：升级验证契约到最强证据（只有独立验收能到 INDEPENDENT）
+            state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.INDEPENDENT)
             // 注：verifyRan 不再置位——它语义是"跑过验证命令"，与"独立验收"分开（P1）
             agent.steer(createSteeringMessage(
               '[harness 独立验收·PASS] 验收员（无对话历史、temperature=0）已按验收标准独立检查产物并判定通过。' +
@@ -3403,6 +3453,10 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         try { rb = deterministicStateReadback(state, cfg) }
         catch (e) { rb = { ok: false, evidence: [], errors: ['readback-throw: ' + String(e?.message || e)], targets: [] } }
         state.stateReadbackOk = rb.ok === true
+        // 2026-12-01：状态回读是确定性证据 → READBACK（低于独立验收，高于命令验证）
+        if (state.stateReadbackOk) {
+          state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.READBACK)
+        }
         state.stateReadbackEvidence = Array.isArray(rb.evidence) ? rb.evidence : []
         state.stateReadbackErrors = Array.isArray(rb.errors) ? rb.errors : []
         trace({ ts: new Date().toISOString(), sid: sessionId || '', kind: 'verify_state_readback',
@@ -4128,7 +4182,8 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           // ① GWT：快照随控制回合落 trace，作为"一份共享状态"的可观测凭证
           trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'control_turn', step: s.step,
             snapshot: { goal: snap.goal.slice(0, 80), done: snap.done, inProgress: snap.inProgress,
-              verified: snap.verified, wrote: snap.wrote, rejected: snap.rejected.length, bdiGoal: snap.bdiGoal.slice(0, 60) } })
+              verified: snap.verified, verificationState: snap.verificationState,
+              wrote: snap.wrote, rejected: snap.rejected.length, bdiGoal: snap.bdiGoal.slice(0, 60) } })
           const msg = createMessage(parts.join('\n'), 'behavior-guard', s)
           const messages = Array.isArray(decision?.messages) ? [...decision.messages, msg] : [msg]
           return { ...decision, messages }
