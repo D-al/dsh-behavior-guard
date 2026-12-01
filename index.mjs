@@ -1560,12 +1560,17 @@ export function apply(ctx, config) {
         try {
           const fa0 = String(exec.arguments?.file_path || exec.arguments?.path || '')
           const nb1 = String(fa0).split(/[\\/]/).pop() || ''
-          const rec = readFacts.get(nb1)
+          // 2026-12-01 P0 根因修复：写入端已改为复合键，读取端必须同步
+          const _seg1 = String(exec.arguments?.offset ?? '') + '|' + String(exec.arguments?.limit ?? '')
+          const rec = readFacts.get(nb1 + '|' + _seg1)
           const gap1 = (s0.step || 0) - (rec?.step || 0)
+          // 带 offset/limit 的分段读取放行（读的是不同片段，不是重复）
+          const _isSegmented = exec.arguments?.offset !== undefined && exec.arguments?.offset !== null &&
+            Number(exec.arguments.offset) > 0
           // 最近 N 步不压缩（保护当前决策上下文）；编辑后 hash 变 → rec 已更新 → 不触发
-          if (rec && rec.step !== (s0.step || 0) && gap1 >= 1) {
+          if (!_isSegmented && rec && rec.step !== (s0.step || 0) && gap1 >= 1) {
             trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'read_dedup_stub',
-              file: nb1, gap: gap1, step: s0.step })
+              file: nb1, segment: _seg1, gap: gap1, step: s0.step })
             return { kind: 'deny', reason: '[harness] ' + nb1 + ' 的内容在本次会话中已读过（见第 '
               + rec.step + ' 步），此后未发生变化。要点：' + rec.digest
               + '\n\n如果你要确认编辑是否生效，用 grep 搜目标串即可；不要重复读整个文件。' }
@@ -2001,7 +2006,9 @@ export function apply(ctx, config) {
             }
           }
         }
-        s.trail.push({ kind: 'call', name: String(event.data?.name ?? ''), args: fullArgs.slice(0, 200), fullArgs, step: event.data?.step, ts: Date.now() })
+        // 2026-12-01 P0 根因修复：trail 存 callId，供 tool/result 精确关联
+        s.trail.push({ kind: 'call', name: String(event.data?.name ?? ''), args: fullArgs.slice(0, 200),
+          fullArgs, callId: String(event.data?.callId ?? ''), step: event.data?.step, ts: Date.now() })
         // M3反模式匹配：滑窗记录工具名（只存名字，零成本）
         s.toolWindow.push(String(event.data?.name ?? ''))
         if (s.toolWindow.length > 24) s.toolWindow.shift()
@@ -2174,22 +2181,26 @@ export function apply(ctx, config) {
           try {
             const nm = String(event.data?.name || c?.name || '')
             if (nm === 'read') {
-              const cCall = s.trail.filter((x) => x.kind === 'call').pop() || {}
+              // 2026-12-01 P0 根因修复：toolCallId 精确关联 + 复合键
+              const _tcid = String((event.data?.message || {}).toolCallId || event.data?.callId || '')
+              const cCall = (_tcid && s.trail.find((x) => x.kind === 'call' && x.callId === _tcid))
+                || s.trail.filter((x) => x.kind === 'call').pop() || {}
               let a0 = {}
               try { a0 = JSON.parse(String(cCall.fullArgs || cCall.args || '')) } catch {}
               const fp0 = String(a0.file_path || a0.path || '')
-              const nb0 = String(fp0).split(/[\\/]/).pop() || ''
+              const nb0 = String(fp0).split(/[\/]/).pop() || ''
+              const _seg0 = String(a0.offset ?? '') + '|' + String(a0.limit ?? '')
+              const key0 = nb0 + '|' + _seg0
               if (nb0 && txt.length >= (cfg.readDedupMinChars || 200)) {
-                // 简单 hash（djb2），避免引入 crypto 依赖
                 let h0 = 5381; for (let i0 = 0; i0 < txt.length; i0++) h0 = ((h0 << 5) + h0 + txt.charCodeAt(i0)) | 0
-                const prev0 = readFacts.get(nb0)
+                const prev0 = readFacts.get(key0)
                 if (prev0 && prev0.hash === h0) {
                   s.readDupCount = (s.readDupCount || 0) + 1
                   trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'read_dup_detected',
-                    file: nb0, step: s.step, savedChars: txt.length })
+                    file: nb0, segment: _seg0, step: s.step, savedChars: txt.length })
                 } else {
-                  readFacts.set(nb0, { hash: h0, step: s.step, chars: txt.length,
-                    digest: txt.slice(0, 160), path: fp0 })
+                  readFacts.set(key0, { hash: h0, step: s.step, chars: txt.length,
+                    digest: txt.slice(0, 160), path: fp0, segment: _seg0 })
                 }
               }
             }

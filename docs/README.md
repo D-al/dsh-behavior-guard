@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [READ_GUARD_ROOTCAUSE_20261201.md](READ_GUARD_ROOTCAUSE_20261201.md) | **读守卫失效根因** | **查到底:两个确定性bug——trail取最后call导致fp0空(trace铁证nm=read但fullArgs空)+hash口径错(159组134组不稳定因offset/limit);已修toolCallId精确关联+复合键;端到端受35B路径错误干扰未完成** |
 | [STATIC_PREFETCH_AB_20261201.md](STATIC_PREFETCH_AB_20261201.md) | **静态预取A/B实测** | **真实重复读1230次(critbank506分散182会话);trace里164次全是假数据;预取摘要A组3步glob探测vs B组2步一次read;有效但样本小,默认关opt-in** |
 | [PARAM_OFFLOAD_ANALYSIS_20261201.md](PARAM_OFFLOAD_ANALYSIS_20261201.md) | **参数卸载数据验证** | **全量5128结果:真参数错误仅6%(参数层0.18%),1/3失败是dsh栈溢出bug;Windows大小写不敏感使路径纠参无场景;path_arg_rescue写了不接;真正可做是确定性静态预取摘要(164次重复读有浪费)** |
 | [TOOL_SPECIALIZATION_IMPL_20261201.md](TOOL_SPECIALIZATION_IMPL_20261201.md) | **工具方案全实测** | **P0-P3全做全否决:Headroom默认compress_user_messages=False坑/我们tool_result82%<2000字符;TinyToolRouter GGUF no_think误判thinking慢2s;ALTK核心需第二个LLM judge;Outlines只支持vLLM/Ollama;继续用本地667行规则** |
