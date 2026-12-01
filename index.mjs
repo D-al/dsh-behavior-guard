@@ -378,6 +378,8 @@ const DEFAULTS = {
   breakerClassifyErrors: true,   // 错误三分：瞬态代码退避 / 确定性禁换工具 / 语义交模型
   // ── 2026-11-29 P0-2：行动账本 + 真值校验（框架写事实，非模型自述）──
   actionLedgerEnabled: true,
+  // 2026-12-01 实验：确定性静态预取摘要（默认关，A/B 用）
+  staticPrefetchEnabled: false,
   actionLedgerMaxEntries: 24,
   actionLedgerInjectEverySteps: 4,   // 定期注入（首尾放置，避免埋在上下文中间）
   truthCheckEnabled: true,
@@ -3599,6 +3601,26 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       if (!agent) return decision
       const s = stateOf(agent.session?.id)
       if (!s || s.auditing) return decision
+
+      // ── 2026-12-01 实验：确定性静态预取摘要（默认关）──
+      // 只摘要用户显式提到的已知高频文件（critbank.json），最多 3 个、≤200 token，
+      // 明确标注"非全文"避免污染上下文；每会话只在第 1 步注入一次。
+      if (cfg.staticPrefetchEnabled && (s.step || 0) === 1 && !s.staticPrefetched) {
+        try {
+          const { buildPrefetch, formatPrefetch } = await import('./tools/static_prefetch.mjs')
+          const q = String(s.latest || s.initial || '')
+          const items = buildPrefetch(q)
+          if (items.length) {
+            s.staticPrefetched = true
+            const txt = formatPrefetch(items)
+            decision = { ...decision, messages: [...(decision.messages || []),
+              createMessage(txt, 'static-prefetch', s)] }
+            trace({ ts: new Date().toISOString(), sid: String(agent.session?.id || '').slice(0, 8),
+              kind: 'static_prefetch_injected', step: s.step, files: items.length,
+              chars: txt.length })
+          }
+        } catch { /* 预取失败不影响主流程 */ }
+      }
 
       // ── 2026-11-29 P0-2：行动账本 + 事实校正注入 ──
       // 账本置上下文（框架写事实，非模型自述）；注入预算内才发，超预算只记 trace。
