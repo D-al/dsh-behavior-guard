@@ -71,3 +71,30 @@ register(definition: ToolDefinition, options: ToolRegistrationOptions)
 ## 六、产物
 - asar 解析方法（可复用）：header 偏移 16 / json len = headerSize-8 / data_start = 5,669,980
 - 证据：`/dsh/node_modules/@deepseek-ai/dsh-tools/src/index.ts` in app.asar
+
+
+---
+
+## 七、运行时探针尝试（2026-12-01 14:05）——被架构阻断，非结论失败
+
+用户授权随时可以开始后尝试用独立 shadow profile 做运行时验证：
+
+### 尝试过程
+1. 建 shadow profile（dsh 主进程命令行证实 profile 路径是**传参**，见 PID 22204 命令行末段指向生产 `profiles/desktop`）
+2. 写只读探针插件（package.json 带 `inject: ["tools"]`，apply 里记录 `typeof ctx.tools?.restrict`）
+3. 设 `DSH_HOME=shadow路径` 启动 → **PID 立即死亡**：Electron 单实例机制把启动转给已有实例然后退出
+4. 试 `--user-data-dir` / `--new-window` 绕过 → **dsh 自定义 argv 解析直接报 `bad option`**
+5. 计划任务 Interactive principal 启动 → `LastRunTime` 为空，未真正触发
+
+### 判断：停止，不继续深挖
+- 绕开 Electron 单实例锁需要改启动链（风险高，且可能触碰生产 dsh）
+- 静态证据已充分（asar 内 dsh-tools/src/index.ts 的完整 register/restrict 实现）
+- 按项目决策门前置纪律，不在收益未增时继续加风险
+
+### 已清理
+- shadow 目录、探针插件、shadow 启动脚本、计划任务全部删除
+- 生产 dsh 5 进程未受影响，health 200
+
+### 运行时验证的正确时机（留给未来）
+需要在**用户方便中断 dsh**的窗口：停生产 dsh → 把探针插件临时挂到生产 profile → 重启 → 读结果 → 移除探针 → 再重启恢复。
+这是一个完整重启周期，不是轻量操作。
