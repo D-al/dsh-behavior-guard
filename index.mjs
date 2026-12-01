@@ -3809,19 +3809,6 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       }
 
       // ── 2026-12-01 工具面替换：原生 read -> smart_read（默认关，A/B 用）──
-      if (cfg.smartToolSurfaceEnabled && s.step <= 3 && !s.smartToolSurfaceApplied) {
-        try {
-          if (agent?.ctx?.tools?.restrict) {
-            const allow = BASE_TOOLS.map((t) => t === 'read' ? 'smart_read' : t)
-            agent.ctx.tools.restrict({ allow })
-            s.smartToolSurfaceApplied = true
-            trace({ ts: new Date().toISOString(), kind: 'tool_surface_smart',
-              removed: ['read'], added: ['smart_read'], allow })
-            info('[tool-surface] switched read -> smart_read')
-          }
-        } catch (e) { warn('[tool-surface] restrict failed: ' + String(e).slice(0, 120)) }
-      }
-
       // ── S8 审计自校准结算（每步执行，不再等下一次审计门控）──
       // 原实现把结算放在审计门控内部，要求"再次触发审计"才结算——门控低频导致从未落盘。
       // 用 pendingSteps 倒计时而非 step 差值（审计注入当步可能已消耗 step）。

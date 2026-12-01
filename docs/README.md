@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [CAPABILITY_UNLOAD_VIA_TOOL_SURFACE_20261201.md](CAPABILITY_UNLOAD_VIA_TOOL_SURFACE_20261201.md) | **工具面=能力卸载突破点** | **restrict({deny})在agent/created的scoped ctx卸载原生5工具,端到端确认模型工具面已无read/edit/write/glob/grep;harness无inject收不到scoped事件→必须独立插件;粒度单工具/可逆/动态** |
 | [SMART_TOOLS_SUITE_20261201.md](SMART_TOOLS_SUITE_20261201.md) | **全套smart工具面** | **5工具(read/edit/write/glob/grep)全部工具侧解析;smart_edit行号定位不碰原文(14.5%失败率源头解决);故意犯错实测长文本/错目录/文件锚定全一次成功;坑:插件必须自带所有import依赖** |
 | [ARGUMENT_OFFLOAD_IMPL_20261201.md](ARGUMENT_OFFLOAD_IMPL_20261201.md) | **参数外包实现成功** | **独立插件注册smart_read工具面,故意犯错实测3类历史错误路径(纯文件名/错误前缀/丢目录段)全部一次成功;弯路:exec.arguments被dsh源码deepFreeze封死+deny补轮被否;插件格式坑:不要export default+需exports./package.json** |
 | [ARGUMENT_OFFLOAD_DESIGN_20261201.md](ARGUMENT_OFFLOAD_DESIGN_20261201.md) | **参数外包设计** | **本机数据:路径失败46%可救(basename+热点目录)/old_string失败14.5%且模糊匹配仅救14%;L1引用化+L2确定性解析为核心,小模型仅L4歧义重排(BFCL 10-41%)** |

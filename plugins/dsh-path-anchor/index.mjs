@@ -16,8 +16,10 @@ import { makeSmartEditTool } from './smart_edit_tool.mjs'
 import { makeSmartWriteTool } from './smart_write_tool.mjs'
 import { makeSmartGlobTool, makeSmartGrepTool } from './smart_search_tool.mjs'
 
+const UNLOAD_NATIVE = ['read', 'edit', 'write', 'glob', 'grep']
+
 export const name = 'dsh-smart-tools'
-export const inject = ['tools']
+export const inject = ['tools', 'agents']
 
 export function apply(ctx, config) {
   const log = (t) => { try { ctx.logger?.info?.(t) } catch { /* ignore */ } }
@@ -38,5 +40,21 @@ export function apply(ctx, config) {
       log('[dsh-smart-tools] ' + name + ' register failed: ' + String(e).slice(0, 120))
     }
   }
+  // 能力卸载：agent 创建时在该 agent 的 scoped ctx 上 deny 原生工具。
+  // 源码依据：dsh-agent/src/index.ts:106-112（setup 在首次 prompt assembly 前）、
+  //           dsh-tools/src/index.ts:162（restrict 需 scoped ctx——全局 ctx 会抛错）。
+  if (config?.unloadNative !== false) {
+    ctx.on('agent/created', ({ agent } = {}) => {
+      try {
+        if (!agent?.ctx?.tools?.restrict) return
+        const d = agent.ctx.tools.restrict({ deny: UNLOAD_NATIVE })
+        if (d) disposers.push(d)
+        log('[dsh-smart-tools] unloaded native tools: ' + UNLOAD_NATIVE.join(','))
+      } catch (e) {
+        log('[dsh-smart-tools] unload failed: ' + String(e).slice(0, 140))
+      }
+    })
+  }
+
   ctx.on('dispose', () => { for (const d of disposers) { try { d() } catch { /* ignore */ } } })
 }
