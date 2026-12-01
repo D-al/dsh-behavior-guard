@@ -39,7 +39,7 @@
 | D-025 | 工具池 A/B 耗时更长是工具裁剪造成的吗？ | **不是**：真因是 step2+ 无条件复现"我得先确认刚才那次改动"锚点（97%/410of422），虚构待验证任务；ON组抽样偏差 | accepted | `docs/WHY_TOOLPOOL_SLOWER_20261201.md`; `reasoning_dump.txt` |
 | D-026 | 幻觉是上下文污染没清干净吗？harness 怎么放大？ | **已修复**：不是残留污染也不是"内化"——运行版template（llama启动参数指向）的_gate每轮实时注入带预设话术；harness四路放大：带预设/语域同构/回读被safety gate return短路致8-14次/[harness]成新触发源。阶段0已修：锚点改条件句+退出句、回读前移gate、计数按轮重置→写文件任务13步降4步幻觉归零 | accepted | `docs/ANCHOR_ROUTING_PHASE0_LANDED_20261201.md`; `docs/NO_WEIGHT_CHANGE_MECHANISM_20261201.md` |
 | D-027 | 锚点该全替代事后拦截吗？ | **不**：分层——锚点管高频机械纠正（15种注入484+394+218次），事后gate保留低频高风险兜底。调研反证：reactive质量优于proactive(Shepherding)、强纠正提示65%正常问题误报(Cancer-Myth) | accepted | `docs/ANCHOR_ROUTING_DESIGN_20261201.md`（含一手依据）|
-| D-028 | 用锚点让模型自评任务复杂度决定建todo吗？ | **不采纳**：纯提示"plan only when necessary"退化为全规划/不规划(arXiv:2509.03581)；弱模型自我批评d=-0.14~-0.33幻觉+2pp(arXiv:2601.00513)；错误开头15%掉20分(arXiv:2505.07787)。改为确定性规则判复杂度+锚点只传结果，已落地needsTodo仅complex触发 | accepted | `docs/ANCHOR_SYSTEM_DESIGN_20261201.md`; `index.mjs` taskProfile |
+| D-028 | 用锚点让模型自评任务复杂度决定建todo吗？ | **实测后不采纳**：论文反证(2509.03581全规划/不规划+2601.00513自我批评有害+2505.07787错误开头15%掉20分)＋本机3任务实验——简单任务2步有效、复杂任务拆解建todo，但极简任务1+1被逼出352字元思考(陷阱/隐藏意图/进制转换)——新锚点自己成了虚假前提生成器，已回滚 | accepted | `docs/SELF_JUDGE_ANCHOR_EXP_20261201.md`; `docs/ANCHOR_SYSTEM_DESIGN_20261201.md` |
 
 ## 四、维护规则
 1. 只记录"重复犯错两次"或"跨会话约束"的决策——不把本表当日记
