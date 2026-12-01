@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [TOOL_CALL_SPECIALIZATION_SURVEY_20261201.md](TOOL_CALL_SPECIALIZATION_SURVEY_20261201.md) | **工具调用专用方案调研** | **三类:专用小模型(TinyToolRouter0.6B no_tool F1 98.77%/zlm防注入)/专用工具(Headroom SRE57%压缩BFCL97%@32%/ALTK软失败)/约束解码(Outlines);本地实测通用0.6B thinking吃光token不可用;落地排序Headroom→TinyToolRouter→ALTK** |
 | [ANCHOR_EXPANSION_ABORTED_20261201.md](ANCHOR_EXPANSION_ABORTED_20261201.md) | **锚点扩展实测否决** | **审计判control最适配但实测推翻:看看整体进度→1+1卡死>3min,对照清单→虚构todo清单;四类措辞同错(提到名词即被当存在事实);全部回滚两态;锚点化机会为零** |
 | [ANCHOR_OPPORTUNITY_AUDIT_20261201.md](ANCHOR_OPPORTUNITY_AUDIT_20261201.md) | **锚点化机会审计** | **全功能面逐项筛:真正值得锚点化只有2个(control_turn442次最适配/handoff_gate548次需验证),reflection324是级联陷阱反该少用,breaker498/verify116该卸载给规则;锚点适用面比想象窄** |
 | [TEMPLATE_SYNC_GUARD_20261201.md](TEMPLATE_SYNC_GUARD_20261201.md) | **template漂移守卫** | **加tools/template_sync_check.py查repo/bench/llama命令行三处sha;故意漂移实测FAIL+exit1;挂进run_all.sh门禁;rulepack pin按维护者授权更新** |
