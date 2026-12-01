@@ -1,0 +1,42 @@
+# 决策真相表（常驻索引）
+
+> **用法**：任何"X 做过没有 / X 是否只在兜底 / 当前结论是什么"类判断，
+> **先查本表**，命中后按 Evidence 精准读文件，不得仅凭 grep 局部或旧记忆下结论。
+> 完整论证在 `decisions/ADR-*.md`；本表只存 ID + 状态 + 一句话 + 指针。
+> 更新规则：只新增行 + 老行标 `superseded_by`，不改 `claim`；无 Evidence 不得标 `accepted`。
+
+## 一、本轮误判纠正（2026-12-01，必读）
+
+| ID | 判断问题 | 结论（一句话） | 状态 | Evidence（必读） |
+|---|---|---|---|---|
+| D-001 | 工具面裁剪做过吗？ | **做过**：全量证据 37 会话/1959 调用，前 7 工具 95.7%；S22 禁用入口拦截已落地；ADR-0028 拍板三层原则 | accepted | `docs/TOOL_SURFACE_EVIDENCE_20261122.md`; `decisions/0028-*`; `index.mjs` 的 `DISABLED_TOOLS` + `tools/test_disabled_tools.mjs` |
+| D-002 | dsh 支持 per-step 动态工具面吗？ | **技术可行**：ADR-0029 已从 asar 官方 cookbook 推翻 ADR-0028 的"不支持"结论；`ctx.tools.register` + dispose 可运行时热替换 | accepted | `decisions/0029-dynamic-tool-surface-exploration.md`（**先读它，别读 0028 的旧结论**） |
+| D-003 | 程序验收只在超时兜底吗？ | **不是**：2026-11-30 已升级为 present 交付前真实独立验收 | accepted | `index.mjs:258-264`（`verifyEnabled:true` / `presentGateEnabled:true` / `maxPresentGatePerSession:4`）|
+| D-004 | Critic/审计/验收用不同模型吗？ | **没有**：全部 `cfg.model` = 同一 35B，只换 temperature/top_k | accepted | `index.mjs:226` + `index.mjs:2592`（`model: cfg.model`）|
+
+## 二、引擎与模型（本轮实测结论）
+
+| ID | 判断问题 | 结论 | 状态 | Evidence |
+|---|---|---|---|---|
+| D-010 | 物理层卸载（SSD/KV移CPU/cache-ram）有用吗？ | 全部否决 | rejected | `docs/ENGINE_REWRITE_EVAL_20261130.md`; `docs/KV_TO_CPU_EVAL_20261201.md` |
+| D-011 | 引擎算子重写能提速吗？ | 否决：ALU 仅 7-10%，瓶颈是 DDR 延迟 | rejected | `docs/Q35_ENGINE_DESIGN_FINAL_20261201.md` |
+| D-012 | 跨层 router 预取可行吗？ | 否决：本机跨层专家重合度仅 3.0% | rejected | `docs/Q35_ENGINE_DESIGN_FINAL_20261201.md`; `moe_trace.bin` |
+| D-013 | 投机 nmax 越长越快吗？ | 20K 下 nmax10 快 8.8%，但工具调用崩 14.3pp（multi -50pp）→ 保持 nmax3 | rejected | `docs/MTP_NMAX_SCAN_20261201.md` |
+| D-014 | MACaQ-R 能替换现模型吗？ | 不换：质量持平 83.3%，但无 MTP 层导致速度 -20% | rejected | `docs/MACAQ_R_EVAL_20261201.md` |
+| D-015 | _MODEL 注意力/带宽瓶颈在哪？ | CPU 侧专家 matmul，有效带宽 15/40 GB/s，延迟暴露 | accepted | `docs/Q35_ENGINE_FIRST_PRINCIPLES_DESIGN_20261201.md` |
+
+## 三、核心铁律（跨会话约束）
+
+| ID | 规则 | 状态 | Evidence |
+|---|---|---|---|
+| D-020 | 加速必须用端到端验证，decode t/s 是误导性指标 | accepted | `decisions/0007-reject-moe-cpu-share.md` |
+| D-021 | 中文思维链锚点必须是自述句，不能是命令句 | accepted | `decisions/0006-chinese-anchor-self-narration.md` |
+| D-022 | 性能异常判定必须连续采样 token ≥2 次；单帧 util/功耗只能做疑似信号 | accepted | `decisions/` + 工作记忆 1345 行 |
+| D-023 | 外部 benchmark 必须核对：测哪一层、预测哪个维度、对比基线是什么 | accepted | 本轮多次误判后沉淀（2026-12-01）|
+| D-024 | 盘点现状先读运行版代码相关段落 + 查本表，不能只 grep 关键词 | accepted | 本轮 D-001/D-003 两次误判后沉淀（2026-12-01）|
+
+## 四、维护规则
+1. 只记录"重复犯错两次"或"跨会话约束"的决策——不把本表当日记
+2. 每条必须有 `Evidence`（文件路径 / `path:line` / commit）；无证据不得 accepted
+3. 结论变了：新增行 + 老行标 `superseded_by`（例如 D-002 supersedes ADR-0028 的结论）
+4. 本表控制 200 行内；明细留在 `decisions/*.md` 与 `docs/*.md`，用指针不用复制
