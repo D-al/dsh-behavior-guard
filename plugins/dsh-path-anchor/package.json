@@ -1,7 +1,7 @@
 {
   "name": "dsh-smart-tools",
   "version": "0.1.0",
-  "description": "Register tool-side adapted tools into dsh tool surface (smart_read with basename anchoring)",
+  "description": "Register tool-side adapted tools into dsh tool surface (smart_read/edit/write/glob/grep)",
   "type": "module",
   "main": "index.mjs",
   "exports": {
@@ -11,7 +11,11 @@
   "files": [
     "index.mjs",
     "smart_read_tool.mjs",
-    "cordis.patch.yml"
+    "smart_edit_tool.mjs",
+    "smart_write_tool.mjs",
+    "smart_search_tool.mjs",
+    "cordis.patch.yml",
+    "locator_resolver.mjs"
   ],
   "dsh": {
     "displayName": "智能工具面",
