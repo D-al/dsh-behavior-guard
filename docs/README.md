@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [WHY_TOOLPOOL_SLOWER_20261201.md](WHY_TOOLPOOL_SLOWER_20261201.md) | **耗时归因纠偏** | **读思维链证实慢不是工具裁剪:step2+97%会话无条件复现我得先确认改动锚点→虚构agent.json等无关验证5-10步;verify-on-stop注入8-14次加剧循环;AB差异是抽样偏差** |
 | [DYNAMIC_TOOL_POOL_LANDED_20261201.md](DYNAMIC_TOOL_POOL_LANDED_20261201.md) | **动态工具池落地** | **会话级restrict({allow})生产生效15→8工具；分类core/research/image全对；AB完成率3/3vs2/3；修step1初始空+僵尸会话误判；一键回滚开关** |
 | [DYNAMIC_TOOL_POINT_SMOKE_20261201.md](DYNAMIC_TOOL_POINT_SMOKE_20261201.md) | **动态工具面smoke** | **从asar源码验证本机rc.3实有tools.restrict({allow,deny})+register()比cookbook更强；ADR-0028架构不支持彻底推翻；第三次差点重复造轮子(工具消歧S22已做)→决策表补D-005/D-006** |
 | [PATCH_AND_KNOWLEDGE_GOVERNANCE_20261201.md](PATCH_AND_KNOWLEDGE_GOVERNANCE_20261201.md) | **补丁化与知识治理** | **补丁分层可行(cordis配置自动/插件git补丁/引擎手工重打/asar不建议)；ADR-0029推翻架构不支持结论(插件hook可运行时注册工具)；建DECISIONS.md常驻真相表15行带Evidence+AGENTS.md三行指针；依据Nygard2011/Anthropic上下文工程/Chroma ContextRot** |
