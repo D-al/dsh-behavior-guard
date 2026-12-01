@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [TIRA_REPO_REVIEW_20261201.md](TIRA_REPO_REVIEW_20261201.md) | **TIR-A仓库调研** | **qwen35 GDN verify≥3行切chunked kernel偏移logits；本机parity实测4prompt中1个near-tie分叉(第32字符)其余3个一致；MTP off冷启动自己也不确定(交叉验证 again)；暂不改nmax3需扩30prompt×3seed；显存余量430MiB低于其800MiB守卫线** |
 | [GGUF_QUANT_DECISION_20261201.md](GGUF_QUANT_DECISION_20261201.md) | **GGUF量化决策** | **4路调研：Cerebellum14GB把主要容量压Q2_K(ssm_out作者消融最脆+0.2374)有looping社区反馈；UD-Q4_K_XL第三方KL0.0134/BFCL0.6696；MACaQ-R同布局KL-15%是唯一零风险升级；fit on实测prefill-23%不切换；结论暂不换需120题×3seed门控** |
 | [KV_TO_CPU_EVAL_20261201.md](KV_TO_CPU_EVAL_20261201.md) | **KV卸载CPU评估** | **-nkvo省838MiB显存但decode 2K -28%/20K -43%；源码证实attention算子也随KV挪CPU；Unsloth旁证权重spill71.6 vs KV spill3.24t/s(22×)；不实施** |
 | [NVME_OFFLOAD_EVAL_20261201.md](NVME_OFFLOAD_EVAL_20261201.md) | **SSD卸载评估** | **三路调研一致否决：E盘实为492GB入门NVMe读2.45GB/s慢DRAM16倍；1M上下文KV仅8.1GiB内存装得下；llama.cpp无NVMe路径；cache-ram -1单轮看似-70%被交叉验证推翻(默认GPU cache已生效)** |
