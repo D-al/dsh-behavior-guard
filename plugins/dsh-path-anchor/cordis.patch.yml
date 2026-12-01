@@ -1,0 +1,8 @@
+# Bundle patch：挂载 dsh-smart-tools（smart_read 工具面，一次成功）
+# 与 dsh-session-bridge 同款：insert 声明放在插件自己的 bundle patch 里，
+# 由 profile package.json 的 bundles 列表加载，而非 profile 的 cordis.patch.yml。
+- insert:
+    - id: smart-tools
+      name: dsh-smart-tools
+      config:
+        maxChars: 20000

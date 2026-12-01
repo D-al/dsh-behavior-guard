@@ -8,10 +8,18 @@
     ".": "./index.mjs",
     "./package.json": "./package.json"
   },
+  "files": [
+    "index.mjs",
+    "smart_read_tool.mjs",
+    "cordis.patch.yml"
+  ],
   "dsh": {
     "displayName": "智能工具面",
     "engines": {
       "dsh": ">=0.2.0-rc.2"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
     }
   }
 }
