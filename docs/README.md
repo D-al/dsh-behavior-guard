@@ -30,7 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
-| [MTP_NMAX_SCAN_20261201.md](MTP_NMAX_SCAN_20261201.md) | **投机长度扫描** | **用户GPU先算整句设想机制不成立(draft也走CPU专家+draft→verify串行)；但20K下nmax10比nmax3快8.8%(交叉验证)acceptance96%/90%摊薄固定开销；短2K反而nmax3快；parity与nmax3完全一致；生产暂保持3** |
+| [MTP_NMAX_SCAN_20261201.md](MTP_NMAX_SCAN_20261201.md) | **投机长度扫描** | **用户GPU先算整句设想机制不成立(draft也走CPU专家+draft→verify串行)；nmax10快7-9%(20K/60K/96K交叉验证)但工具调用崩14.3pp(multi-50pp)→质量门控否决不落地,生产保持nmax3;解开历史MTP争议根因是draft长度非开关** |
 | [SESSION_SLOWDOWN_FORENSICS_20261201.md](SESSION_SLOWDOWN_FORENSICS_20261201.md) | **427会话降速取证** | **11-28 12h 100%step慢>180s(10-30×)根因是runner僵尸会话雪球抢单槽位非引擎;llama全程23-30t/s健康;修复后9/9会话0残留;建立step耗时分析工具** |
 | [ENGINE_OPTIMIZATION_VERDICT_TABLE_20261201.md](ENGINE_OPTIMIZATION_VERDICT_TABLE_20261201.md) | **5Phase执行结果** | **全做=全评估：P1 ClassLRU已更强(源码)/P2跨层重合仅3%(实测)/P3 SSD经验套DDR不成立/P4P5收益未证搁置；引擎侧触及天花板，剩换权重路线** |
 | [Q35_ENGINE_DESIGN_FINAL_20261201.md](Q35_ENGINE_DESIGN_FINAL_20261201.md) | **引擎重设计终案** | **4路源码调研综合：GPU侧kernel优化100%无效(专家在CPU)；有效机制=跨层router lookahead预取(Betelgeuse+11%)+Swiftlet LRU(93.2%vs77.8%)+bundled重排+Q8_K激活缓存；修正初版8线程空闲错误假设(实测37线程)；5Phase各有决策门，现实预期35-45t/s** |
