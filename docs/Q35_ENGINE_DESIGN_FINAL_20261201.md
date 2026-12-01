@@ -98,7 +98,19 @@
 
 ## 三、详细实施方案（分 Phase，每 Phase 有决策门）
 
-### Phase 1：缓存算法改进（低风险，1周）
+### Phase 1：缓存算法改进 —— ❌ 已否决（2026-12-01 10:05，源码核对）
+
+**源码核对结果**：llama.cpp v1.1.0 的 ClassLRU（`llama-moe-cache.cpp:22-178`）已经是
+Swiftlet 方案的**加强版**，不是 LFU：
+- 8 个频率类 + CRF（半衰期128 token，跨驱逐保留）
+- `victim()` = max(age/2^class) = 最久未用 + 低频（Swiftlet 是 min(freq,lastUse)）
+- `plan()` 第133行注释明确"当前 plan 选中的专家不能被驱逐"= Swiftlet 的 protectedSlots
+- `last_use[]`/`clock[]` 已是扁平数组
+
+Swiftlet 的 93.2% vs 77.8% 是 **LRU vs LFU** 对比；我们已是 LRU+频率。照搬会退化。
+**决策门未进入即终止，不浪费一周。** 教训：调研结论必须核对本机源码版本。
+
+#### （原计划，保留作决策记录）
 **目标**：命中率 23% → 提升（Swiftlet 实证 LRU 比 LFU +15.4pp）
 1. 读 `src/llama-moe-cache.cpp:22,790` 当前 ClassLRU 实现
 2. 加 `slotLastUse[]` 扁平数组 + 每 token tick
@@ -106,13 +118,33 @@
 4. 加 `prefetchIssued/prefetchUsed` trace 计数器
 **决策门**：命中率提升 <5pp → 停止，恢复 ClassLRU
 
-### Phase 2：跨层 router lookahead（中风险，2周）
-**目标**：把 miss 搬移移出关键路径（Betelgeuse 端到端 +11%）
-1. 在第 L 层 attention 输出 x 后，用 L+1 层 router 权重（很小）算 top-8
-2. 与当前层计算并行发起下一层专家的 CPU→GPU cache 填充
-3. 用 `cudaMemcpyAsync` + pinned staging + `cudaStreamQuery` 自旋（Strata 实证避免线程睡眠）
-4. 下一层 route 前 join
-**关键参数**：MARGIN=0，≤3 拷贝/层，窄 grid 12 blocks（SGLang 实证 32 blocks 在 70SM 上只 -1.6%，我们 24SM 按比例）
+### Phase 2：跨层 router lookahead —— ❌ 核心假设被本机数据否决（2026-12-01 10:10）
+
+**我之前把两个概念搞混了**：
+- moe-stream/Betelgeuse 报的 84% 命中是 **跨 token 同层** 预测（用 L 层 stale router 预测下一个 token 在 L 层选谁）
+- 我设计的是 **跨层 同 token**（用 L 层 router 预测同一 token 在 L+1 层选谁）——**这是不同的问题**
+
+**本机 trace 实测**（`moe_trace.bin`，12856 条记录）：
+| 预测方式 | 专家集重合度 |
+|---|---:|
+| 跨层（同 token L→L+1，n=4368） | **3.0%** ← 完全不可预测 |
+| 连续 token 同层 layer0 | 10.7% |
+| 连续 token 同层 layer10 | 38.1% |
+| 连续 token 同层 layer20 | 57.7% |
+| 连续 token 同层 layer30 | 46.4% |
+
+跨层只有 3%——**用当前层预测下一层等于随机猜**，P2 原设计投入数百行代码毫无意义。
+
+**唯一残存可能**：跨 token 同层（深层 46-58%）+ MTP draft 一次验证多 token →
+在 MTP 验证批里预取同一层多个 token 的专家并集。但这要求改 MTP 验证路径，
+且我们已实测 nmax3 有 near-tie 分叉（TIRA_REPO_REVIEW）——**风险高、收益未证**。
+
+**决策**：P2 否决。不投入数百行改动去实现一个 3% 命中率的预测器。
+教训：外部论文的"84% 预测精度"必须核对**预测的是哪个维度**，不能想当然套用。
+
+#### （原计划，保留作决策记录）
+1. 在第 L 层 attention 输出 x 后，用 L+1 层 router 权重算 top-8
+2. 异步填充 cache；`cudaMemcpyAsync` + pinned staging + stream query 自旋
 **决策门**：decode 提升 <10% 或显存增长 >100MiB → 回滚
 
 ### Phase 3：专家 bundled 布局（中风险，2周）
