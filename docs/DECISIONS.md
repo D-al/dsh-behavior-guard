@@ -37,7 +37,7 @@
 | D-023 | 外部 benchmark 必须核对：测哪一层、预测哪个维度、对比基线是什么 | accepted | 本轮多次误判后沉淀（2026-12-01）|
 | D-024 | 盘点现状先读运行版代码相关段落 + 查本表，不能只 grep 关键词 | accepted | 本轮 D-001/D-003 两次误判后沉淀（2026-12-01）|
 | D-025 | 工具池 A/B 耗时更长是工具裁剪造成的吗？ | **不是**：真因是 step2+ 无条件复现"我得先确认刚才那次改动"锚点（97%/410of422），虚构待验证任务；ON组抽样偏差 | accepted | `docs/WHY_TOOLPOOL_SLOWER_20261201.md`; `reasoning_dump.txt` |
-| D-026 | 幻觉是上下文污染没清干净吗？harness 怎么放大？ | **不是残留污染**：11-27人为条件锚点经150+会话强化成默认行为（0%→95%→移除后仍88%）；harness四路放大：带预设话术/语域同构/verifyRan不认read致8-14次注入/[harness]前缀成新触发源 | accepted | `docs/HALLUCINATION_MECHANISM_20261201.md`; `docs/TEST_ANCHOR_SELFNARR_20261127.md`; `index.mjs:1919-1944,3125,3168` |
+| D-026 | 幻觉是上下文污染没清干净吗？harness 怎么放大？ | **更正**：不是残留污染也不是"内化"——运行版template（`bench/chat_template_zh.jinja`，llama启动参数指向）**仍有_gate条件锚点**，每轮实时检测最近user消息含`[harness]`就注入带预设话术；harness四路放大：带预设/语域同构/verifyRan不认read致8-14次/[harness]成新触发源。权重完全没动，纯prompt层动态开关 | accepted | `docs/NO_WEIGHT_CHANGE_MECHANISM_20261201.md`（更正上轮错误）; `docs/HALLUCINATION_MECHANISM_20261201.md` |
 
 ## 四、维护规则
 1. 只记录"重复犯错两次"或"跨会话约束"的决策——不把本表当日记
