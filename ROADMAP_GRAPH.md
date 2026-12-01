@@ -39,6 +39,9 @@ anchors:
     status: done
     verify: test_injection_scan.mjs 6/6 + trace kind injection_hit>0
     note: 规则层已在线，模型层 86M 未做
+  ARGUMENT_OFFLOAD:
+    status: backlog
+    note: '2026-12-01 参数外包设计 docs/ARGUMENT_OFFLOAD_DESIGN_20261201.md；本机数据路径失败46%可救/old_string失败14.5%且模糊匹配救不了；L1引用化+L2确定性解析为核心，小模型仅L4歧义重排'
 edges:
 - - M1
   - ground

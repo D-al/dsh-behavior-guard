@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [ARGUMENT_OFFLOAD_DESIGN_20261201.md](ARGUMENT_OFFLOAD_DESIGN_20261201.md) | **参数外包设计** | **本机数据:路径失败46%可救(basename+热点目录)/old_string失败14.5%且模糊匹配仅救14%;L1引用化+L2确定性解析为核心,小模型仅L4歧义重排(BFCL 10-41%)** |
 | [GUARD_AUDIT_20261201.md](GUARD_AUDIT_20261201.md) | **全守卫生效性审计** | **57开关/93kind审计:又修2真bug(pathMissing全文件只读取从未赋值死代码/sessionId.slice(0,8)得到session-无法归因)+排除熔断误报(open后会话直接结束);门禁81/23** |
 | [READ_GUARD_ROOTCAUSE_20261201.md](READ_GUARD_ROOTCAUSE_20261201.md) | **读守卫失效根因** | **查到底:两个确定性bug——trail取最后call导致fp0空(trace铁证nm=read但fullArgs空)+hash口径错(159组134组不稳定因offset/limit);已修toolCallId精确关联+复合键;端到端受35B路径错误干扰未完成** |
 | [STATIC_PREFETCH_AB_20261201.md](STATIC_PREFETCH_AB_20261201.md) | **静态预取A/B实测** | **真实重复读1230次(critbank506分散182会话);trace里164次全是假数据;预取摘要A组3步glob探测vs B组2步一次read;有效但样本小,默认关opt-in** |
