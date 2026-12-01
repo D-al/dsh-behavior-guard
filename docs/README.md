@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [DYNAMIC_TOOL_POINT_SMOKE_20261201.md](DYNAMIC_TOOL_POINT_SMOKE_20261201.md) | **动态工具面smoke** | **从asar源码验证本机rc.3实有tools.restrict({allow,deny})+register()比cookbook更强；ADR-0028架构不支持彻底推翻；第三次差点重复造轮子(工具消歧S22已做)→决策表补D-005/D-006** |
 | [PATCH_AND_KNOWLEDGE_GOVERNANCE_20261201.md](PATCH_AND_KNOWLEDGE_GOVERNANCE_20261201.md) | **补丁化与知识治理** | **补丁分层可行(cordis配置自动/插件git补丁/引擎手工重打/asar不建议)；ADR-0029推翻架构不支持结论(插件hook可运行时注册工具)；建DECISIONS.md常驻真相表15行带Evidence+AGENTS.md三行指针；依据Nygard2011/Anthropic上下文工程/Chroma ContextRot** |
 | [COGNITIVE_OFFLOAD_ACTION_PLAN_20261201.md](COGNITIVE_OFFLOAD_ACTION_PLAN_20261201.md) | **认知卸载行动计划** | **纠正两处误判(工具裁剪/程序验收其实做过)；L3完成度重估45-50%；动态工具池调研(Anthropic defer_loading49→74%/ToolScope消歧+22%/ToolDec违规归零)；本机碰撞诊断edit↔write cosine0.898；A1补触发条件需改AGENTS.md授权后做** |
 | [COGNITIVE_OFFLOAD_GAP_20261201.md](COGNITIVE_OFFLOAD_GAP_20261201.md) | **认知卸载差距评估** | **L3认知卸载完成度仅30-35%：所有角色(Critic/审计/验收)同用cfg.model=35B换温度演四角；工具裁剪完全没做(TinyAgent-49%prompt)/思考预算仅控制回合/程序验收非主力；0.6B全外包被证伪(工具选择26%)；三件该做：裁剪工具>动态思考>程序验收** |

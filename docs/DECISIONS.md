@@ -10,9 +10,11 @@
 | ID | 判断问题 | 结论（一句话） | 状态 | Evidence（必读） |
 |---|---|---|---|---|
 | D-001 | 工具面裁剪做过吗？ | **做过**：全量证据 37 会话/1959 调用，前 7 工具 95.7%；S22 禁用入口拦截已落地；ADR-0028 拍板三层原则 | accepted | `docs/TOOL_SURFACE_EVIDENCE_20261122.md`; `decisions/0028-*`; `index.mjs` 的 `DISABLED_TOOLS` + `tools/test_disabled_tools.mjs` |
-| D-002 | dsh 支持 per-step 动态工具面吗？ | **技术可行**：ADR-0029 已从 asar 官方 cookbook 推翻 ADR-0028 的"不支持"结论；`ctx.tools.register` + dispose 可运行时热替换 | accepted | `decisions/0029-dynamic-tool-surface-exploration.md`（**先读它，别读 0028 的旧结论**） |
+| D-002 | dsh 支持 per-step 动态工具面吗？ | **技术可行且本机已静态验证**：ADR-0029 推翻 ADR-0028；本机 rc.3 的 `dsh-tools/src/index.ts` 实有 `tools.restrict({allow,deny})` + `register()`，比文档更强。**但运行时 `ctx.tools` 对该 ctx 可见性未验证** | accepted | `decisions/0029-dynamic-tool-surface-exploration.md`; `docs/DYNAMIC_TOOL_POINT_SMOKE_20261201.md`（asar 源码实证）|
 | D-003 | 程序验收只在超时兜底吗？ | **不是**：2026-11-30 已升级为 present 交付前真实独立验收 | accepted | `index.mjs:258-264`（`verifyEnabled:true` / `presentGateEnabled:true` / `maxPresentGatePerSession:4`）|
 | D-004 | Critic/审计/验收用不同模型吗？ | **没有**：全部 `cfg.model` = 同一 35B，只换 temperature/top_k | accepted | `index.mjs:226` + `index.mjs:2592`（`model: cfg.model`）|
+| D-005 | 工具消歧规则（edit vs write）做过吗？ | **做过**：S22 已在 AGENTS.md:246-270 写好完整触发条件表 | accepted | `config/AGENTS.md:246-270`（"工具选择触发条件（S22）"）|
+| D-006 | 本机 rc.3 有动态工具面 API 吗？ | **有**：`tools.restrict({allow,deny})` + `register()`，比 cookbook 文档更强；静态源码验证通过，运行时 ctx 可见性待测 | accepted | `docs/DYNAMIC_TOOL_POINT_SMOKE_20261201.md`; asar 内 `dsh-tools/src/index.ts` |
 
 ## 二、引擎与模型（本轮实测结论）
 
