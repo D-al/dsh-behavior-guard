@@ -3198,8 +3198,15 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
               ? '我又检查了一遍（第 ' + n + ' 次）：' + flagText + '，还是没真正改动产物。说明我一直在原地打转，得停下来换个做法。'
               : '这是第 ' + n + ' 次检查：' + flagText + '，我一直没动手改。继续写说明没有意义，我需要立刻改文件。')
           trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'anchor_phrase_injected',
-            mode: _anchorMode() || 'default', n, step: state.step })
-          agent.steer(createSteeringMessage('[harness] ' + msg, 'behavior-guard'))
+            mode: _anchorMode() || 'default', n, step: state.step,
+            // 2026-12-01 P4：锚点统一 trace——记录 requested anchor + 触发原因，
+            // 供后续 A/B 统计"锚点请求→后续 N 步行为"（含 TTL 消费验证）
+            anchorId: 'verify', anchorRequested: true,
+            hardFlags: hardFlags.slice(0, 4), sessionN: state.safetySessionBlocks })
+          // 2026-12-01 P0：只有真正需要"核对证据后继续"的安全闸门才请求按需锚点。
+          // 标记格式 [anchor:verify] → template 检测后注入条件句锚点（TTL=1，工具结果打断）。
+          // 其他 [harness] 注入（效率提示/控制回合等）不再误触发锚点。
+          agent.steer(createSteeringMessage('[anchor:verify][harness] ' + msg, 'behavior-guard'))
           return
         }
         if (hardFlags.length && (state.safetySessionBlocks || 0) >= 20) {

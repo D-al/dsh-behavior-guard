@@ -233,11 +233,18 @@
               · 长度控制在 ~30 字内，避免占用过多 prefill
             安全性：锚点位于 <think> 之后 = prompt 最末尾；本模板不回填 reasoning
               （见 122-124 行），故该区域每轮必被丢弃 → 动态切换不破坏前缀 cache。 -#}
+        {#- 2026-12-01 P0 重构：按需锚点 + TTL
+            旧机制：检测任意 '[harness' → 永久命中（除非工具结果打断），实测 96% 会话虚构任务。
+            新机制：只检测 '[anchor:' 显式标记（harness 在真正需要引导时注入），
+            且只认最近一条 user 消息——工具结果/new user 自然打断 = TTL。
+            默认态缩为纯分布锁 '嗯，'（去掉'我需要'这个承诺钩子——
+            DuP-PO 实证：思考 token 自回归级联，'我需要'铺垫长思考）。
+            按需锚点只写动作 + 退出句，不写元判断/预设事实。 -#}
         {%- set _gate = namespace(hit=false, seen=false) %}
         {%- for _m in messages[::-1] %}
             {%- if not _gate.seen and _m.role == 'user' %}
                 {%- set _gate.seen = true %}
-                {%- if '[harness' in (_m.content | string) %}
+                {%- if '[anchor:' in (_m.content | string) %}
                     {%- set _gate.hit = true %}
                 {%- endif %}
             {%- endif %}
@@ -245,7 +252,7 @@
         {%- if _gate.hit %}
             {{- '嗯，若存在待核实的事，我先看证据；否则继续当前任务，' }}
         {%- else %}
-            {{- '嗯，我需要' }}
+            {{- '嗯，' }}
         {%- endif %}
     {%- endif %}
 {%- endif %}
