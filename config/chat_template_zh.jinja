@@ -244,7 +244,7 @@
         {%- for _m in messages[::-1] %}
             {%- if not _gate.seen and _m.role == 'user' %}
                 {%- set _gate.seen = true %}
-                {%- if '[anchor:' in (_m.content | string) %}
+                {%- if '[anchor:verify]' in (_m.content | string) %}
                     {%- set _gate.hit = true %}
                 {%- endif %}
             {%- endif %}

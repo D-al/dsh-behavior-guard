@@ -4067,6 +4067,9 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           const done = snap.todos.filter((t) => t.status === 'completed').slice(-3).map((t) => t.content.slice(0, 40))
           const cur = snap.todos.find((t) => t.status === 'in_progress')
           const rej = snap.rejected.slice(-3).map((x) => String(x).slice(0, 60))
+          // 2026-12-01 实测撤销：control 锚点两种措辞（"看整体进度"/"对照清单"）
+          // 在极简任务上分别导致 >3min 卡死 / 虚构 todo 清单（见 ANCHOR_OPPORTUNITY_AUDIT 补记）。
+          // 结论：控制回合的 parts 已足够，不加生成位置锚点。
           const parts = ['[harness 控制回合] 你现在处在第 ' + s.step + ' 步。先做一次元决策再继续：']
           // P0 能力错配修复：会话 bd357644 实证——本轮已 edit 成功（wrote:true）但 todo 未更新，
           // 注入却说"暂无完成项"，模型明知答案仍被迫重查 5 次。有写入证据时不否定已完成的工作。
