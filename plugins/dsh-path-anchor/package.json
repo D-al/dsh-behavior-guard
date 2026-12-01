@@ -1,0 +1,17 @@
+{
+  "name": "dsh-smart-tools",
+  "version": "0.1.0",
+  "description": "Register tool-side adapted tools into dsh tool surface (smart_read with basename anchoring)",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "displayName": "智能工具面",
+    "engines": {
+      "dsh": ">=0.2.0-rc.2"
+    }
+  }
+}

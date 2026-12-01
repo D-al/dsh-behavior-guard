@@ -39,7 +39,13 @@ import { extractFailure, healHint, shouldInject } from './tools/tool_failure_hea
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
 // 2026-12-01：动态工具池（会话级 allow 裁剪，ADR-0029/D-006 落地；默认关，A/B 通过再开）
 import { applyPoolOnce as _applyPoolOnce } from './tools/dynamic_tool_pool.mjs'
+// 2026-12-01 工具面替换：把原生 read 换成工具侧锚定的 smart_read
+import { applySmartToolSurface as _applySmartToolSurface } from './tools/tool_surface.mjs'
+import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool.mjs'
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
+// 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
+import { resolvePath as _resolvePath, formatDenyReason as _formatPathDeny } from './tools/path_resolver.mjs'
+import { resolveLocator as _resolveLocator, formatLocatorDeny as _formatLocatorDeny } from './tools/locator_resolver.mjs'
 // 2026-11-30：失败族熔断（猜路径3次熔断；锚点漂移只提示不熔断——Zenstory 实证）
 import { FailureFamilyBreaker as _FailureFamilyBreaker } from './tools/failure_family.mjs'
 // 2026-11-30：Verifier 独立验收员——从"文档宣称"变成真实决策者
@@ -125,6 +131,7 @@ function _abInject(cfg) {
   return cfg.reflectionInjectEnabled === true
 }
 
+const BASE_TOOLS = ['read', 'pwsh', 'edit', 'glob', 'grep', 'write', 'todo_write', 'present']
 export const name = 'agent-harness'
 
 // ── 任务级上下文（2026-11-21）：守卫共享"这是什么任务"信号 ──
@@ -380,6 +387,11 @@ const DEFAULTS = {
   actionLedgerEnabled: true,
   // 2026-12-01 实验：确定性静态预取摘要（默认关，A/B 用）
   staticPrefetchEnabled: false,
+  // 2026-12-01 工具面替换（原生 read -> smart_read，一次成功）
+  smartToolSurfaceEnabled: false,
+  // 2026-12-01 参数外包 L2：路径引用解析 + old_string 定位器（默认开）
+  argOffloadEnabled: false,
+  argOffloadMaxDenyPerSession: 5,
   actionLedgerMaxEntries: 24,
   actionLedgerInjectEverySteps: 4,   // 定期注入（首尾放置，避免埋在上下文中间）
   truthCheckEnabled: true,
@@ -1385,6 +1397,13 @@ export function apply(ctx, config) {
     }
   }
 
+  // 2026-12-01 工具面：顶层注册 smart_read（全局工具，一次注册）
+  try {
+    if (cfg.smartToolSurfaceEnabled && ctx.tools?.register) {
+      ctx.tools.register(_makeSmartReadTool({ trace, maxChars: 20000 }))
+      info('[tool-surface] smart_read registered globally')
+    }
+  } catch (e) { warn('[tool-surface] register failed: ' + String(e).slice(0, 120)) }
   const info = (t) => { try { ctx.logger?.info?.(t) } catch { /* ignore */ } }
   const warn = (t) => { try { ctx.logger?.warn?.(t) } catch { /* ignore */ } }
   info(`audit-loop v2: loaded (D5 gated audit: repeated-failure / low-draft-acceptance / no-progress / pre-delivery / post-compaction)`)
@@ -1500,6 +1519,72 @@ export function apply(ctx, config) {
     ctx.on('tools/pre-execute', async (exec, next) => {
       const st0 = String(exec?.agent?.session?.id || '').replace(/^session-/, '')
       const s0 = states.get(String(exec?.agent?.session?.id || '')) || {}
+      // ── 2026-12-01 参数外包 L2：路径引用解析 + old_string 定位器 ──
+      // 设计：35B 不再手打精确字面量。路径错 → basename+热点目录锚定；
+      // edit 带 locator → 从真实文件取 old_string 原文。绝不发明路径/内容。
+      if (cfg.argOffloadEnabled) {
+        try {
+          const args = exec.arguments
+          if (args && typeof args === 'object') {
+            const denyN = s0._argOffloadDeny || 0
+            // (A) 路径类工具：原路径不存在 → 引用解析
+            if (['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name)) {
+              const raw = String(args.file_path || args.path || '')
+              if (raw && !raw.includes('*')) {
+                // 相对路径一律走 resolver：harness 进程 cwd 与 dsh 会话 cwd 不同，
+                // 直接 statSync(raw) 会在错误的基准下误判"存在"（本机实测踩坑）。
+                const isRelative = !/^[A-Za-z]:/.test(raw) && !raw.startsWith('/')
+                let exists = false
+                if (!isRelative) {
+                  try { exists = !!statSync(raw) } catch { /* 不存在 → 解析 */ }
+                }
+                if (!exists) {
+                  const r = _resolvePath(raw, { acceptClearWinner: true })
+                  if (r.ok && r.confidence !== 'direct' && denyN < cfg.argOffloadMaxDenyPerSession) {
+                    // exec.arguments 实测不可写（赋值抛异常被 catch 吞）→ 用 deny 回问，
+                    // 把确定性解析出的真实路径作为环境事实交给 35B 重试。
+                    s0._argOffloadDeny = denyN + 1
+                    trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8),
+                      kind: 'arg_offload_path', tool: exec.name, from: raw.slice(0, 60),
+                      to: r.path, confidence: r.confidence, step: s0.step })
+                    return { kind: 'deny', reason: '[harness 环境事实] 路径 "' + raw
+                      + '" 不存在。已通过文件名锚定确定唯一目标：' + r.path
+                      + '\n请用这个完整路径重新调用 read。' }
+                  } else if (r.reason === 'ambiguous' && denyN < cfg.argOffloadMaxDenyPerSession) {
+                    s0._argOffloadDeny = denyN + 1
+                    trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8),
+                      kind: 'arg_offload_ambiguous', tool: exec.name, n: r.candidates?.length, step: s0.step })
+                    return { kind: 'deny', reason: _formatPathDeny(r) }
+                  }
+                }
+              }
+            }
+            // (B) edit 类：带 locator 且 old_string 缺失/可疑 → 从真实文件取原文
+            if (['edit', 'str_replace', 'multi_edit'].includes(exec.name) && args.locator) {
+              const fp = String(args.file_path || args.path || '')
+              const r = _resolveLocator(fp, args.locator)
+              if (r.ok && denyN < cfg.argOffloadMaxDenyPerSession) {
+                // exec.arguments 实测只读（Object.freeze）→ 无法静默注入 old_string。
+                // 退而求其次：deny 并把【从真实文件取出的原文】交给 35B 重试，
+                // 消除"逐字复述长文本失真"这个主因（本机 14.5% 失败率）。
+                s0._argOffloadDeny = denyN + 1
+                const hadOld = typeof args.old_string === 'string' && args.old_string.length > 0
+                trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8),
+                  kind: 'arg_offload_locator', tool: exec.name, locator: r.meta.kind,
+                  oldLen: r.old_string.length, hadOld, step: s0.step })
+                return { kind: 'deny', reason: '[harness 环境事实] 已按定位器从真实文件取出原文，'
+                  + '请直接用下面这段作为 old_string 重试（不要自己复述）：\n'
+                  + '---\n' + r.old_string + '\n---' }
+              } else if (r.reason && denyN < cfg.argOffloadMaxDenyPerSession) {
+                s0._argOffloadDeny = denyN + 1
+                trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8),
+                  kind: 'arg_offload_locator_fail', tool: exec.name, reason: r.reason, step: s0.step })
+                return { kind: 'deny', reason: _formatLocatorDeny(r) }
+              }
+            }
+          }
+        } catch { /* 参数外包失败按放行处理，绝不阻断主流程 */ }
+      }
       // ── 2026-11-30 复盘 P0：会话级复读熔断 ──
       // 单步 reject 只能挡一步，模型下一步继续调工具。这里在工具执行前统一拦截，
       // 直到真实用户消息解除——成功态循环（91% 调用成功）唯一能兜住的地方。
@@ -3721,6 +3806,20 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         } else {
           info(`[tool-pool] skipped (${_pool.reason || 'n/a'}) — fail-open`)
         }
+      }
+
+      // ── 2026-12-01 工具面替换：原生 read -> smart_read（默认关，A/B 用）──
+      if (cfg.smartToolSurfaceEnabled && s.step <= 3 && !s.smartToolSurfaceApplied) {
+        try {
+          if (agent?.ctx?.tools?.restrict) {
+            const allow = BASE_TOOLS.map((t) => t === 'read' ? 'smart_read' : t)
+            agent.ctx.tools.restrict({ allow })
+            s.smartToolSurfaceApplied = true
+            trace({ ts: new Date().toISOString(), kind: 'tool_surface_smart',
+              removed: ['read'], added: ['smart_read'], allow })
+            info('[tool-surface] switched read -> smart_read')
+          }
+        } catch (e) { warn('[tool-surface] restrict failed: ' + String(e).slice(0, 120)) }
       }
 
       // ── S8 审计自校准结算（每步执行，不再等下一次审计门控）──
