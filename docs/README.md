@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [ANCHOR_SYSTEM_DESIGN_20261201.md](ANCHOR_SYSTEM_DESIGN_20261201.md) | **锚点系统性设计** | **全量430会话错误模式(todo焦虑16%但平均24.2步最长)；证伪模型自评复杂度(2509.03581全规划/不规划+2601.00513自我批评有害+2505.07787错误开头15%掉20分)；改确定性规则判复杂度needsTodo仅complex,简单任务todo闹钟归零** |
 | [ANCHOR_ROUTING_PHASE0_LANDED_20261201.md](ANCHOR_ROUTING_PHASE0_LANDED_20261201.md) | **锚点路由阶段0落地** | **锚点改条件句+退出句(若存在待核实…否则继续)+回读前移gate(原被return短路)+计数按轮重置;写文件13步→4步幻觉归零;权威源与运行template sha一致8c10f286;分层不替代拦截** |
 | [NO_WEIGHT_CHANGE_MECHANISM_20261201.md](NO_WEIGHT_CHANGE_MECHANISM_20261201.md) | **更正内化假说** | **没改权重的真相:运行template(bench/被llama启动参数指向)仍有_gate锚点每轮实时检测[harness]用户消息→注入话术;我上轮查错副本(publish/config已移除)误判为内化;纯prompt动态开关零学习;三副本漂移需consistency_guard** |
 | [HALLUCINATION_MECHANISM_20261201.md](HALLUCINATION_MECHANISM_20261201.md) | **幻觉机制深析** | **不是上下文残留污染:11-27人为条件锚点经150+会话强化成默认行为(0%→95%→移除后仍88%);话术带预设逼模型虚构改动;harness四路放大(预设/语域同构/verifyRan不认read致8-14次/[harness]前缀新触发)** |

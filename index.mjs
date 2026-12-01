@@ -138,12 +138,20 @@ function taskProfile(s) {
   }
   const writeCalls = Number(s.writeCalls || 0) + Number(s.shellWriteCount || 0)
   const hasProduct = String(s.lastProduct || '').length > 0
+  // 2026-12-01：确定性复杂度判定（0 LLM）——规则驱动，不让模型自评
+  // 依据：arXiv:2509.03581 "plan only when necessary" 纯提示会退化为全规划/不规划；
+  //       arXiv:2409.12183 用任务类型而非模型感觉决定是否展开推理。
+  // 首条用户消息短 + 无多步骤标记 → simple → 不触发 todo 闹钟（根治 069abf6f 式误报）
+  const first = String(s.initial || '')
+  const MULTI_MARK = /分别|逐一|依次|逐项|对比|比较|多个|每个|各[自个]|列表|清单|步骤|先.*再|然后|以及|同时|批量|一系列|几个|三项|多项|重构|迁移|排查|分析.*并/i
+  const complexity = first.length >= 100 || MULTI_MARK.test(first) ? 'complex' : 'simple'
   if (writeCalls === 0 && !hasProduct) {
-    return { kind: 'read-only', needsTodo: false, needsVerify: false,
+    return { kind: 'read-only', complexity, needsTodo: false, needsVerify: false,
       needsDeepReview: false, needsTreeCheck: false,
       reason: '本轮无写调用且无产物——纯只读任务' }
   }
-  return { kind: hasProduct ? 'artifact' : 'mutating', needsTodo: true,
+  return { kind: hasProduct ? 'artifact' : 'mutating', complexity,
+    needsTodo: complexity === 'complex',   // 简单写文件任务不再被闹钟逼建 todo
     needsVerify: true, needsDeepReview: true, needsTreeCheck: true,
     reason: hasProduct ? '有产物，需验收/深检' : '有写调用，需验证' }
 }
