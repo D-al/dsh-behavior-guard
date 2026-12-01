@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [TEMPLATE_SYNC_GUARD_20261201.md](TEMPLATE_SYNC_GUARD_20261201.md) | **template漂移守卫** | **加tools/template_sync_check.py查repo/bench/llama命令行三处sha;故意漂移实测FAIL+exit1;挂进run_all.sh门禁;rulepack pin按维护者授权更新** |
 | [ANCHOR_FINAL_DESIGN_20261201.md](ANCHOR_FINAL_DESIGN_20261201.md) | **锚点体系终稿** | **第一性原理三铁律;P0落地默认嗯(零命题分布锁)+[anchor:verify]按需+TTL,P4统一trace;P2/P5暂缓,P3隐藏态探针调研可做但验证期不值明确不做;端到端极简1+1元思考352→81字符** |
 | [ANCHOR_SYSTEM_ARCHITECTURE_20261201.md](ANCHOR_SYSTEM_ARCHITECTURE_20261201.md) | **锚点体系重构设计** | **六层引导体系全景(L1风格/L5锚点/L6注入);引导擅长卸载不擅长;TOP5打磨;调研:嗯我需要是我需要钩子→缩到嗯;三层判据;自请求零样本不放行(Reason-then-Act 79.5→31.2),探针预填AUROC0.89-0.96可行** |
 | [SELF_JUDGE_ANCHOR_EXP_20261201.md](SELF_JUDGE_ANCHOR_EXP_20261201.md) | **自评锚点实验** | **实测嗯我先判断简单还是复杂:简单任务2步有效/复杂任务拆解建todo,但1+1被逼出352字元思考(陷阱/进制转换)→新锚点成虚假前提生成器,已回滚;用户直觉部分对但判断主体应是确定性规则** |

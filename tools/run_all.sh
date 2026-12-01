@@ -99,6 +99,8 @@ if command -v "$PYTHON" >/dev/null 2>&1; then
     run_test "generator-honesty" "$PYTHON \"$ROOT/tools/audit_generator_honesty.py\""
     run_test "criteria-sync" "$PYTHON \"$ROOT/tools/audit_criteria_sync.py\""
     run_test "autonomy-gate" "$PYTHON \"$ROOT/tools/autonomy_gate.py\" --check-report"
+    # 2026-12-01：chat template 三副本漂移守卫（防"改了权威源以为生效"）
+    run_test "template-sync" "$PYTHON \"$ROOT/tools/template_sync_check.py\""
 else
     echo "[skip] python not found"
 fi
