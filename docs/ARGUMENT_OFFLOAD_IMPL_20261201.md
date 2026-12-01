@@ -58,6 +58,10 @@ L0 部分（示例只在 AGENTS.md）、L1 无、L2 有 70% 零件（executeRead
 - `smart_read` 的输出格式自己定义（行号 + 截断），与原生 read 的 presentation 不完全一致
 - 插件通过 profile patch 接入；dsh 更新覆盖 profile 时需重新应用（patch 文件已备份）
 
+## 七·五、门禁最终确认
+首次门禁出现 79/25（比基线多 2 个 test_falsegreen_fixes / test_tool_breaker），
+单独跑这两个测试均为 PASS；重跑门禁恢复 81/23，与基线完全一致 → 并发假阴性，非本次改动引入。
+
 ## 八、下一步
 按同样模式注册 `smart_edit`（接受 line_range/symbol 定位器，工具侧从真实文件取 old_string），
 即可从源头解决 old_string 14.5% 失败率。
