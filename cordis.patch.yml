@@ -11,6 +11,7 @@
       name: dsh-agent-harness
       config:
         enabled: true
+        dynamicToolPoolEnabled: true   # 2026-12-01 会话级工具面裁剪（失败回滚：改 false）
         auditEverySteps: 8
         noProgressSteps: 6
         auditTimeoutMs: 90000

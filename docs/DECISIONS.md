@@ -14,7 +14,7 @@
 | D-003 | 程序验收只在超时兜底吗？ | **不是**：2026-11-30 已升级为 present 交付前真实独立验收 | accepted | `index.mjs:258-264`（`verifyEnabled:true` / `presentGateEnabled:true` / `maxPresentGatePerSession:4`）|
 | D-004 | Critic/审计/验收用不同模型吗？ | **没有**：全部 `cfg.model` = 同一 35B，只换 temperature/top_k | accepted | `index.mjs:226` + `index.mjs:2592`（`model: cfg.model`）|
 | D-005 | 工具消歧规则（edit vs write）做过吗？ | **做过**：S22 已在 AGENTS.md:246-270 写好完整触发条件表 | accepted | `config/AGENTS.md:246-270`（"工具选择触发条件（S22）"）|
-| D-006 | 本机 rc.3 有动态工具面 API 吗？ | **有**：`tools.restrict({allow,deny})` + `register()`，比 cookbook 文档更强；静态源码验证通过，运行时 ctx 可见性待测 | accepted | `docs/DYNAMIC_TOOL_POINT_SMOKE_20261201.md`; asar 内 `dsh-tools/src/index.ts` |
+| D-006 | 本机 rc.3 有动态工具面 API 吗？ | **有且已落地**：`tools.restrict({allow})` 运行时验证通过，生产已开启（15→8 工具），A/B 完成率 3/3 vs 2/3 | accepted | `docs/DYNAMIC_TOOL_POINT_SMOKE_20261201.md`; `docs/DYNAMIC_TOOL_POOL_LANDED_20261201.md`; trace 的 `tool_pool` 事件 |
 
 ## 二、引擎与模型（本轮实测结论）
 

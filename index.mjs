@@ -37,6 +37,8 @@ import { VS as VERIFY_STATE, upgradeState as vsUpgrade, isVerified as vsIsVerifi
          migrateFromFlags as vsMigrate } from './tools/verification-state.mjs'
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
+// 2026-12-01：动态工具池（会话级 allow 裁剪，ADR-0029/D-006 落地；默认关，A/B 通过再开）
+import { applyPoolOnce as _applyPoolOnce } from './tools/dynamic_tool_pool.mjs'
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-11-30：失败族熔断（猜路径3次熔断；锚点漂移只提示不熔断——Zenstory 实证）
 import { FailureFamilyBreaker as _FailureFamilyBreaker } from './tools/failure_family.mjs'
@@ -216,6 +218,8 @@ const USER_HOME = (process.env.USERPROFILE || 'C:/Users/Ad').replace(/\\/g, '/')
 
 const DEFAULTS = {
   enabled: true,
+  // 2026-12-01 动态工具池：默认关，A/B 验证不退化后再开（失败立即回滚）
+  dynamicToolPoolEnabled: false,
   auditEverySteps: 8,
   // D5 审计门控（SAG gated critique，2026-11-17）：不再按固定步数审计，改风险信号触发
   // （连续失败≥2 / 无进展≥noProgressSteps / present 前 / 压缩后）。
@@ -3625,6 +3629,20 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       }
 
       s.step += 1
+
+      // ── 2026-12-01 动态工具池：会话第一步按任务类型 allow 裁剪（默认关）──
+      // s.initial 由 session/event 的 user/message 分支填充（首条真实用户消息）
+      if (cfg.dynamicToolPoolEnabled && s.step <= 3 && !s.toolPoolApplied && (s.initial || '')) {
+        // 2026-12-01 修正：step1 时 s.initial 可能尚未由 session/event 写入（实测 textLen=0），
+        // 放宽到前 3 步等待首条用户消息；一旦尝试过就不再重试（applyPoolOnce 内 state 标记）
+        s.firstUserText = s.initial
+        const _pool = _applyPoolOnce(agent, s, trace)
+        if (_pool.applied) {
+          info(`[tool-pool] applied profile=${_pool.profile} tools=${_pool.allow.length}`)
+        } else {
+          info(`[tool-pool] skipped (${_pool.reason || 'n/a'}) — fail-open`)
+        }
+      }
 
       // ── S8 审计自校准结算（每步执行，不再等下一次审计门控）──
       // 原实现把结算放在审计门控内部，要求"再次触发审计"才结算——门控低频导致从未落盘。
