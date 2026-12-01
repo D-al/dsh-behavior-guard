@@ -3,8 +3,8 @@
   "created": "2026-11-22",
   "protected": {
     "tools/run_all.sh": {
-      "sha256": "14b24c25b97ed3c8af877b87dd30fa8322c399f377aa2eade42ae1a690afc281",
-      "source": "2026-12-01: 加入 template-sync 门禁（chat template 三副本漂移守卫），维护者授权",
+      "sha256": "45b81aaa6020c42a77a4cfd85840f0fa69247542d03af547127de75f2433a56e",
+      "source": "2026-12-01: 加入template-sync门禁; digest按LF规范化(与rulepack_guard一致)",
       "retire_when": "规则被证实恒真/误报超预算/连续12个月零触发",
       "approval": "变更须经维护者审核+更新本manifest+commit"
     },
