@@ -220,7 +220,33 @@
                 首轮对话里根本不存在"已确认的部分"，模型会凭空生成
                 「- 已知信息：无其他背景」这类元思考来填空（1+1 都能写 300 字）。
             「不重推 / 只看剩余」这类带前提的约束属于 system 的 <no-rederive>，按历史条件生效。 -#}
-        {{- '嗯，我需要' }}
+        {#- ── 2026-11-26 条件锚点（纠正态）────────────────────────────────
+            依据 docs/RESEARCH_INJECT_VS_ANCHOR_20261126.md：
+            harness 注入的角色是 user、位置在工具结果之后 → 模型把它当"外部新要求"，
+            实测 16 次拦截有 7 次以纯文本收尾（≈回「好」后想结束）。
+            改为：检测最后一条消息是否 harness 注入（天然带 '[harness' 前缀），
+            是则换用**自述句**锚点，把"该继续"变成模型自己的判断而不是别人的命令。
+            约束（全部来自模板自身历史教训）：
+              · 只写自述句，不写祈使句（祈使句→回「好」→EOS）
+              · 不写无条件常量式前提（"已确认的部分"这类 → 模型编造填空）
+              · 不含任何 <|im_start|> 之类角色标签（会被模仿 → parser 500）
+              · 长度控制在 ~30 字内，避免占用过多 prefill
+            安全性：锚点位于 <think> 之后 = prompt 最末尾；本模板不回填 reasoning
+              （见 122-124 行），故该区域每轮必被丢弃 → 动态切换不破坏前缀 cache。 -#}
+        {%- set _gate = namespace(hit=false, seen=false) %}
+        {%- for _m in messages[::-1] %}
+            {%- if not _gate.seen and _m.role == 'user' %}
+                {%- set _gate.seen = true %}
+                {%- if '[harness' in (_m.content | string) %}
+                    {%- set _gate.hit = true %}
+                {%- endif %}
+            {%- endif %}
+        {%- endfor %}
+        {%- if _gate.hit %}
+            {{- '嗯，若存在待核实的事，我先看证据；否则继续当前任务，' }}
+        {%- else %}
+            {{- '嗯，我需要' }}
+        {%- endif %}
     {%- endif %}
 {%- endif %}
 {#- Unsloth fixes - developer role, tool calling #}

@@ -1612,6 +1612,10 @@ export function apply(ctx, config) {
         // 心智拼图 frame 本轮重置（v2.9 合入）
         if (cfg.frameEnabled) { s.frame.evidence = []; s.frame.provenance = 'user'; s.frame.trust = 1.0 }
         s.wroteThisTurn = false; s.verifiedThisTurn = false; s.verifyOnStopWarned = false
+        // 2026-12-01 修复：deterministicReadbackCount 此前只在 state 初始化时置 0，
+        // turn/start 从不重置 → 每轮只能回读一次且往往发生在写入之前 → stateReadbackOk 永远 false
+        // → verify-on-stop 反复注入"收尾验证缺失"8-14 次（实测）。按轮重置即可闭环。
+        s.deterministicReadbackCount = 0
         s.verifyEvidence = 0  // S13 reset
         s.lastTodoSig = null
         s.todoRedundant = 0
@@ -3103,6 +3107,23 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         // 其后的 verify-on-stop / handoff-gate 永远不执行（实测 6 次闸门全部止步于此，
         // diag_turnstop 零输出）。改法：在闸门之前先结算 verifyFail，并入 hardFlags 统一处理。
         try {
+          // 2026-12-01 修复：确定性回读门（3450 行）在 safety gate 的 return 之后，
+          // 永远走不到 → stateReadbackOk 恒 false → verifyFail 反复注入 8-14 次。
+          // 在结算前同步跑一次回读（0 LLM，复用同一函数），有证据就跳过 verifyFail。
+          if (cfg.deterministicReadbackEnabled !== false && state.writeCalls > 0 &&
+              !state.stateReadbackOk && taskProfile(state).needsVerify) {
+            try {
+              const _rb = deterministicStateReadback(state, cfg)
+              if (_rb && _rb.ok === true) {
+                state.stateReadbackOk = true
+                state.stateReadbackEvidence = Array.isArray(_rb.evidence) ? _rb.evidence : []
+                state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.READBACK)
+                trace({ ts: new Date().toISOString(), sid: String(sessionId || '').slice(0, 8),
+                  kind: 'verify_state_readback', step: state.step, ok: true, via: 'pre-gate',
+                  evidence: state.stateReadbackEvidence.slice(0, 3) })
+              }
+            } catch { /* 回读失败按原逻辑走 verifyFail */ }
+          }
           // 2026-11-30 复盘 P2：FEP converged 只表示"文件写进去了"，不等于"任务已验证"。
           // 实测该会话 22 次 converged:true 污染 verified:true（done:0/rejected:4 却显示已验证），
           // 导致 verify-on-stop 全程休眠。解耦：只有确定性状态回读(stateReadbackOk)可跳过。

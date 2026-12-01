@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [ANCHOR_ROUTING_PHASE0_LANDED_20261201.md](ANCHOR_ROUTING_PHASE0_LANDED_20261201.md) | **锚点路由阶段0落地** | **锚点改条件句+退出句(若存在待核实…否则继续)+回读前移gate(原被return短路)+计数按轮重置;写文件13步→4步幻觉归零;权威源与运行template sha一致8c10f286;分层不替代拦截** |
 | [NO_WEIGHT_CHANGE_MECHANISM_20261201.md](NO_WEIGHT_CHANGE_MECHANISM_20261201.md) | **更正内化假说** | **没改权重的真相:运行template(bench/被llama启动参数指向)仍有_gate锚点每轮实时检测[harness]用户消息→注入话术;我上轮查错副本(publish/config已移除)误判为内化;纯prompt动态开关零学习;三副本漂移需consistency_guard** |
 | [HALLUCINATION_MECHANISM_20261201.md](HALLUCINATION_MECHANISM_20261201.md) | **幻觉机制深析** | **不是上下文残留污染:11-27人为条件锚点经150+会话强化成默认行为(0%→95%→移除后仍88%);话术带预设逼模型虚构改动;harness四路放大(预设/语域同构/verifyRan不认read致8-14次/[harness]前缀新触发)** |
 | [WHY_TOOLPOOL_SLOWER_20261201.md](WHY_TOOLPOOL_SLOWER_20261201.md) | **耗时归因纠偏** | **读思维链证实慢不是工具裁剪:step2+97%会话无条件复现我得先确认改动锚点→虚构agent.json等无关验证5-10步;verify-on-stop注入8-14次加剧循环;AB差异是抽样偏差** |
