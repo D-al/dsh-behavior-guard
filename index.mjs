@@ -2176,6 +2176,13 @@ export function apply(ctx, config) {
         }
         const c = s.trail.filter((x) => x.kind === 'call').pop()
         const txt = blocksText(event.data?.message?.content)
+        // ── 2026-12-01 P0 根因修复：errorPlaybook/structured_error 的 pathMissing 死代码 ──
+        // 审计发现 pathMissing 全文件只在 errorPlaybook:196 被读取，从未赋值 →
+        // structured_error(2503) 与 error_playbook 的 path-missing 分支永久不可达。
+        // 用刚解析出的失败码（s.pendingHeal.code）补上这个结构化标志。
+        try {
+          if (s.pendingHeal?.code === 'FS_NOT_FOUND' && c) c.pathMissing = true
+        } catch { /* 标记失败不影响主流程 */ }
         // ── P0/P3：读去重 + 事实缓存（TROT/Prism，2026-11-27）──
         if (cfg.readDedupEnabled || cfg.fileFactsCacheEnabled) {
           try {
@@ -3117,6 +3124,9 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
     try {
       if (agent === undefined || agent.session === undefined) return
       const sessionId = agent.session.id
+      // 2026-12-01 观测层修复：agent.session.id 形如 'session-<uuid>'，
+      // 直接 slice(0,8) 得到 'session-' 导致所有 trace 无法归因到真实会话。
+      const sessionSid = String(sessionId || '').replace(/^session-/, '').slice(0, 8)
       const state = states.get(sessionId)
       if (state === undefined) return
 
@@ -3189,7 +3199,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           state.sharedInjections += 1
           state.forceStop = !!(sf.forceStop || state.forceStop)
           state.criticRejected = !!(sf.criticRejected || state.criticRejected)
-          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'safety_gate_block',
+          trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'safety_gate_block',
             step: state.step, flags: hardFlags, n: state.safetyBlockCount, sessionN: state.safetySessionBlocks })
           const n = state.safetyBlockCount
           // 2026-11-26 调研落地：祈使句 → 自述句（docs/RESEARCH_INJECT_VS_ANCHOR_20261126.md）
@@ -3210,7 +3220,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
             : n <= 5
               ? '我又检查了一遍（第 ' + n + ' 次）：' + flagText + '，还是没真正改动产物。说明我一直在原地打转，得停下来换个做法。'
               : '这是第 ' + n + ' 次检查：' + flagText + '，我一直没动手改。继续写说明没有意义，我需要立刻改文件。')
-          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'anchor_phrase_injected',
+          trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'anchor_phrase_injected',
             mode: _anchorMode() || 'default', n, step: state.step,
             // 2026-12-01 P4：锚点统一 trace——记录 requested anchor + 触发原因，
             // 供后续 A/B 统计"锚点请求→后续 N 步行为"（含 TTL 消费验证）
@@ -3223,7 +3233,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           return
         }
         if (hardFlags.length && (state.safetySessionBlocks || 0) >= 20) {
-          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'safety_gate_exhausted',
+          trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'safety_gate_exhausted',
             step: state.step, flags: hardFlags, n: state.safetyBlockCount })
         }
       } catch { /* 安全闸门失败不影响主流程 */ }
@@ -3262,7 +3272,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           if (!state.safetyFlags) state.safetyFlags = {}
           state.safetyFlags.handoffBlocked = true
           state.sharedInjections += 1
-          trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'handoff_gate',
+          trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'handoff_gate',
             step: state.step, blocked: true, lastMsgToolCalls })
           agent.steer(createSteeringMessage(
             // 2026-11-26 调研落地：祈使句 → 自述句（保留 [harness 前缀供模板锚点识别）
@@ -3271,7 +3281,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
             + '如果确实卡住了，就直接说清卡在哪，而不是让你代劳。', 'behavior-guard'))
           return
         }
-        trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'handoff_gate',
+        trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'handoff_gate',
           step: state.step, blocked: isHandoff })
       } catch { /* 闸门失败不影响主流程 */ }
 
@@ -3288,7 +3298,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           if (verified && !state.autoPresented) {
             state.presentCalled = true
             state.autoPresented = true
-            trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'auto_present_for_gate',
+            trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'auto_present_for_gate',
               step: state.step, product: state.lastProduct })
           }
         }
@@ -4343,7 +4353,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           const res = await runVerifyAgent(absProduct, pv.criteria)
           if (res) {
             const _nv = _normalizeVerdict(res)
-            trace({ ts: new Date().toISOString(), sid: sessionId.slice(0, 8), kind: 'verifier_verdict',
+            trace({ ts: new Date().toISOString(), sid: sessionSid, kind: 'verifier_verdict',
               verdict: _nv.verdict, reason: String(_nv.reason).slice(0, 200),
               product: String(pv.product).slice(0, 120), preScreen: false,
               via: 'spawn-timeout-fallback', step: state.step })
