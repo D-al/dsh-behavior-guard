@@ -44,9 +44,12 @@ export function apply(ctx, config) {
   // 源码依据：dsh-agent/src/index.ts:106-112（setup 在首次 prompt assembly 前）、
   //           dsh-tools/src/index.ts:162（restrict 需 scoped ctx——全局 ctx 会抛错）。
   if (config?.unloadNative !== false) {
+    const unloaded = new WeakSet()
     ctx.on('agent/created', ({ agent } = {}) => {
       try {
         if (!agent?.ctx?.tools?.restrict) return
+        if (unloaded.has(agent)) return
+        unloaded.add(agent)
         const d = agent.ctx.tools.restrict({ deny: UNLOAD_NATIVE })
         if (d) disposers.push(d)
         log('[dsh-smart-tools] unloaded native tools: ' + UNLOAD_NATIVE.join(','))
