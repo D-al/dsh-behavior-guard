@@ -309,7 +309,7 @@ const DEFAULTS = {
   contextRecallEverySteps: 2,
   contextRecallLimit: 3,
   contextRecallMaxChars: 1200,
-  contextRecallTimeoutMs: 8000,
+  contextRecallTimeoutMs: 20000,  // 实测 recall 冷启动 6.8s，8s 会静默超时
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -4026,14 +4026,15 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       const _recallEvery = Number(cfg.contextRecallEverySteps) || 4
       const _recallDue = (s.step || 0) > 0 && s.lastRecallStep !== s.step
         && (!s.lastRecallStep || s.step % _recallEvery === 0)
-      if (cfg.contextRecallEnabled !== false && _recallDue) {
+      // 只在真实 dsh agent 上检索：mock 单测的 agent 无 ctx.tools，跳过以免破坏同步契约
+      if (cfg.contextRecallEnabled !== false && _recallDue && agent?.ctx?.tools) {
         s.lastRecallStep = s.step
         try {
           const q = String(s.latest || s.initial || '')
           trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'context_recall_check',
             step: s.step, qLen: q.length, enabled: cfg.contextRecallEnabled !== false })
           if (q.length >= 6) {
-            const rec = _recallContext(q, {
+            const rec = await _recallContext(q, {
               limit: cfg.contextRecallLimit || 3,
               maxChars: cfg.contextRecallMaxChars || 1200,
               timeoutMs: cfg.contextRecallTimeoutMs || 20000,

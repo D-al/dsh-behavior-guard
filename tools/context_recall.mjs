@@ -17,12 +17,35 @@ const SCRIPT = 'D:/Brain/publish/dsh-behavior-guard/tools/context_embed.py'
  * @param {object} opts { limit, maxChars, timeoutMs, minScore, db }
  * @returns {{text:string, hits:number, ms:number}|null}
  */
-export function recallContext(query, opts = {}) {
+export async function recallContext(query, opts = {}) {
   if (!query || String(query).trim().length < 6) return null
   const limit = opts.limit || 3
   const maxChars = opts.maxChars || 1200
   const timeout = opts.timeoutMs || 8000
   const t0 = Date.now()
+
+  // 优先常驻检索服务（0.5s 冷启动已消除）；失败才 fallback child_process
+  const server = opts.server || process.env.CTX_RECALL_SERVER || 'http://127.0.0.1:8093'
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), Math.min(timeout, 10000))
+    const resp = await fetch(server + '/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: String(query).slice(0, 400), limit, snippet: 300 }),
+      signal: ctrl.signal,
+    })
+    clearTimeout(timer)
+    if (resp.ok) {
+      const r = await resp.json()
+      if (r.ok && r.text) {
+        let text = r.text
+        if (text.length > maxChars) text = text.slice(0, maxChars) + '\n（已截断）'
+        return { text, hits: r.hits, ms: r.ms || (Date.now() - t0), via: 'server' }
+      }
+    }
+  } catch { /* 常驻服务不可用 → fallback */ }
+
   try {
     const out = execFileSync(PY, [SCRIPT, 'search', String(query).slice(0, 400),
       '--limit', String(limit), '--snippet', '300',
