@@ -282,3 +282,95 @@ smart **0/41 = 0%** —— smart 锚定消除路径错误。历史改造前 21/7
 - [ ] **P1 意图结构化**：smart_edit 去掉 old_string fallback，强制 locator（需先建编辑类错误样本验证）
 - [ ] **专项定位**：跨 step 不同工具切换的 `unknown tool`（§5.6）
 - [ ] **P2 评测集**：建「路径错误率 / old_string 失败率」改造前后对照集（KR2 hold-out 雏形）
+
+
+---
+
+## 9. 后续问题：还能改造哪些工具 / 工具编排 / 想与实现一致性（2026-12-02 20:15）
+
+### 9.1 工具使用分布（本机真实数据）
+全量 dsh 会话工具调用：read 2441 / pwsh 1019 / glob 520 / grep 296 / write 222 / todo_write 212 /
+edit 145 / working_directory 68 / ask_user_question 39 / present 33 / smart_read 29（新工具刚上线）。
+**观察**：文件类 5 工具（已改造）占绝对多数；pwsh 是第二大工具但尚未改造。
+
+### 9.2 「想与实现一致」的量化账本（BFCL 300 题错题分层）
+把错题按「哪一层出错」拆开（不是只看总分）：
+
+| 错误层 | 错误类型 | 历史 | 改造后 | 可外包性 |
+|---|---|---:|---:|---|
+| 参数实现错 | value_error / type_error | 8 | **3（-62%）** | 工具侧已治（锚定/定位/schema） |
+| 意图选错 | wrong_func_name / cannot_find_match | 8 | 6（-25%）| 模型层（35B 语义判断上限）|
+| 编排错 | wrong_count | 2 | 3 | 编排层（可用 orchestrator 治）|
+
+**结论**：「想清楚→做对」在参数实现层已大幅改善；「想对」本身（选对函数、数对数量）仍错 9 题，
+是模型层 + 编排层问题，工具侧锚定治不了。+2pp 总分的统计不显著，但分层后的结构性收益确凿。
+
+### 9.3 工具编排：dsh 原生 PTC（Programmatic Tool Calling）
+**硬发现**：解包源码有完整三件套 `@deepseek-ai/dsh-{ptc-runtime,ptc-runtime-node,tool-executor-ptc}`
+（`D:/tmp/asar_extract/dsh/node_modules/@deepseek-ai/`），本机 profile 未挂载。
+- `run_code` 是保留工具名（`dsh-tools/src/index.ts:145-146` 禁止注册/覆盖）
+- 模型写一段程序，程序内 `await tools.name(args)` 调其他工具；中间调用只记 log，仅外层结果进模型历史
+- 治理：maxSubCallsPerMinute(1024) / maxParallelSubCalls(10) / 超限中止整个程序 /
+  scope restriction 决定生成的 SDK（只暴露允许的工具）
+- 门槛：需 `ctx.ptcRuntime` + systemPrompt 注入；模型要理解 `await tools.name()`、静态 stub 类型、
+  JSON 参数构造（`py-types.ts:735-737` 明确警告别用 TypedDict 构造器）
+
+**判断**：这是"一个工具编排其他工具"的官方现成实现，比自研靠谱；但 35B 能否写对 run_code 程序
+是未验证的关键未知——PTC 对模型的抽象能力要求明显高于当前 JSON tool call。建议先做小样本 A/B 再决定。
+
+### 9.4 待子任务补充
+- 常用工具改造优先级（pwsh / present / todo_write / web_search 的痛点与改造机制）
+- 编排器设计骨架与意图-实现一致性的正式度量定义
+
+
+### 9.5 调研结论：常用工具改造优先级（双路调研 2026-12-02 20:20）
+
+**判据（三问，来自 arXiv 2610.18497《Derivation Gap》/ IFEval-FC / M³-Bench）**：
+① 参数值能否由本地状态确定性推导（路径存在性/enum/ID/格式/已注册名）？
+② 错误能否用无模型断言检测（存在性/enum/命令 AST/状态机）？
+③ 是否依赖用户偏好/业务语义/世界知识？—— ①②是可外包，③不可外包。
+最硬的实证：Derivation Gap 发现「gain comes from the reference, not from more reasoning」
+——把值变得显式可见比让模型多想更有效（history-only gap 最高 80.54 个百分点），
+这正是 smart_* 路径锚定有效的机理。
+
+**优先级（错误率为 step 级代理指标，来自 bench/_skill_drafts/，非已核实参数错误码）**：
+
+| 工具 | 错误率 | 改造机制 | 判定 |
+|---|---:|---|---|
+| working_directory | 87.7% (57/65) | basename 锚定，平移 smart_* | **P0 首选**（成本最低）|
+| pwsh | 74.1% (539/727) | 意图→命令渲染 + AST 安全拦截 + 只读白名单 | **P0 次选**（绝对量最大）|
+| todo_write | 57.5% (65/113) | 状态机 + 幂等 + 枚举校验（add/done/update 意图）| P1 |
+| skill 名称锚定 | 未知 | 已注册名 enum + 编辑距离纠错 | P1 |
+| ask_user_question | 91.3% 但多为语义错 | 只做 options 必填/去重 | P2 谨慎 |
+| present / read_image | 17.2% / n=5 | 幂等/路径校验 | P3 证据不足 |
+| web_search query / 图片理解 | — | 语义判断，外包不了（改补 snippet：BFCL Web Search 55% vs 43% no-snippet）| 不做 |
+
+**pwsh 的安全边界**：Claude Code 六层权限管道（deny→ask→工具校验→权限模式→白名单→用户确认）
++ fail-closed；OpenHands ICLR2025 Docker runtime + SecurityAnalyzer。本机无 Docker，
+只能 allow/deny + 工作区边界兜底。LLM 判危险是 soft block（OpenHands 官方措辞），不可依赖。
+
+### 9.6 工具编排：dsh 原生 PTC 已挂载（重要更正）
+子任务复核 `dsh/package.json:222-223,294-295,314,336-337`：**官方 profile 已挂载**
+`dsh-ptc-runtime(-node)` / `dsh-tool-executor-ptc` / `dsh-tool-workflow` / `dsh-workflow-ptc`；
+本机自定义 profile 未挂载，所以工具面看不到 `run_code`。
+`dsh-tool-executor-ptc/src/index.ts:16,35-43,47-49`：只有 run_code 可直接调用，其他工具经 SDK；
+`src/ptc.ts:300-317,657-700` 从注册表生成 tools 绑定并执行。
+`dsh-workflow-ptc/src/runtime.ts:86-90`：agent/parallel/pipeline/phase/log 编排原语。
+**结论**：编排工具是官方现成的，不必自研；但 35B 能否写对 TS 程序（await tools.name、静态 stub、
+JSON 参数构造）是未验证门槛，需小样本 A/B 再决定是否启用。
+
+### 9.7 意图-实现一致性：度量指标定义
+- `NameAcc` = 合法工具名 / 计划中的工具名
+- `SchemaPass` = 通过 schema 校验的调用占比
+- `ValuePass` = 参数值正确占比（BFCL value/type_error 的反面）
+- `PEF`（Plan-Execution Fidelity）= 执行调用与已校验计划 (name,args,deps) 的一致率
+- `EvidenceCoverage` = 有确定性证据支撑的声明占比
+- `OutcomePass` = 确定性验证通过（最终判据）
+硬门禁：NameAcc / SchemaPass / ValuePass / PEF；总分加权，OutcomePass 为最终判据。
+依据：Anthropic evals「grade what the agent produced, not the path it took」；
+OpenHands PR#1695 显示 critic 误判 50 例中 45 例已有有效 patch → 不能只看过程。
+
+### 9.8 口径修正
+函数名幻觉复核：历史 2（simple 1 + multiple 1）→ 改造后 2（multiple 2），**持平**，
+与本报告既有结论一致。子任务曾报 1→2 系切片口径差异，以「历史前100 vs 新后100、
+error_type 字符串精确匹配」为准。统计口径敏感，结论保守表述。
