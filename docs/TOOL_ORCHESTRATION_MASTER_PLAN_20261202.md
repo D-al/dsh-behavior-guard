@@ -1071,3 +1071,56 @@ agent/pre-step 每2步 → context_recall.mjs → context_embed.py search → RR
 **35B 工具结果 → 实时 JSONL → SQLite/FTS5+向量 → 常驻检索 → pre-step append-only 注入**。
 所有注入 append-only（实测 KV 税 403ms vs 改前缀 12473ms，74 倍），35B 窗口不变但可无限工作。
 三个根因（并发竞争 / turn 判断 / 服务误杀）全部查明并修复，回归测试清零。
+
+
+---
+
+## 21. 库文件变更后要不要重新向量化（2026-12-03 00:55）
+
+### 21.1 用户问题与诚实答案
+问："修改库里的文件，是不是要重新向量化？"
+旧答案：**分情况，且有真缺口**。
+- 新增文档 → 自动（`embedding IS NULL` 会被 vectorize 补上）
+- **修改已有文档正文 → 不会**（vectorize 只筛 NULL，旧向量配新文本，语义错位）
+- 修改源文件后重新 index → 不会（幂等只看 sid+seq+kind，跳过已存在）
+→ 已修复，现在有完整的内容变更检测。
+
+### 21.2 实测证明缺口存在
+受控实验（test_stale_index.py）：改 docs.text 后
+- 向量仍是旧的（旧向量 vs 新查询相似度 0.677，但文本已变）
+- FTS5 用 `content="docs"` 外部内容表，读取时从 docs 取文本 → 文本是新的
+  但没有触发器，词条索引更新需手动 delete+insert
+→ "向量旧 + 文本新" 的语义错位真实存在。
+
+### 21.3 修复（三层）
+1. **`text_hash` 列**（context_archive.py）：SHA256 前 16 位，每次 upsert 比对
+   - 内容未变 → 真幂等跳过
+   - 内容变了 → UPDATE text + text_hash + **embedding=NULL** + FTS delete/insert 同步
+   - 生产库 8977 条一次性回填 hash（不动向量，零重算成本）
+2. **`vectorize --refresh / --force`**（context_embed.py）
+   - 默认：只补 NULL（原行为）
+   - `--refresh`：重算 hash 不符 **或** 向量缺失的（注意：初版漏了 NULL 条件，已修）
+   - `--force`：全量重算（换模型/改 pooling 时用）
+   - 向量化时同时写 text_hash
+3. **常驻服务自动重载**（context_recall_server.py）
+   - 初版靠 SQLite mtime → **WAL 模式下 commit 只改 -wal，主库 mtime 不动** → 检测失效
+   - 改检测 -wal mtime → 测试环境 WAL 会 checkpoint 消失 → 仍不可靠
+   - 最终用**内容指纹**：`(COUNT(*), MAX(id), GROUP_CONCAT(text_hash))`，
+     每次检索查一次轻量聚合 SQL（16ms），任意文档内容变化都能感知并重载整矩阵
+
+### 21.4 实测
+- upsert：insert → None（幂等）→ update 且 embedding=NULL ✓
+- refresh：重算 1 条，embedding 4096 bytes（1024 float32），再跑幂等 ✓
+- 自动重载：改 text_hash 后 refresh_if_needed 检出并重载（16ms）✓
+- 生产：8977 docs 全有 hash + 全有向量；recall server 重启后 8977 vectors 正常
+- 单测 `tools/test_context_refresh.py` 3/3 PASS
+
+### 21.5 用户操作指南
+```
+# 改了源文件（zstd / live JSONL）后：
+python tools/context_archive.py index "<glob>"   # upsert 自动检测变化、清旧向量、同步 FTS
+python tools/context_embed.py --db <db> vectorize --refresh   # 只重算变了的
+# 换了 embedding 模型 / 改了 pooling 策略：
+python tools/context_embed.py --db <db> vectorize --force     # 全量重算
+# 常驻服务：自动检测，无需重启（除非改了服务代码）
+```

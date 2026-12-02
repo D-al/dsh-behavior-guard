@@ -27,25 +27,43 @@ from context_embed import embed_one, DEFAULT_DB
 
 _mat = None
 _meta = None
-_db_mtime = 0
+_db_mtime = None  # 内容指纹元组 (count, max_id, hash_len_sum)
+
+
+def _content_sig(db_path):
+    """内容指纹：文档数 + max_id + 所有 text_hash 的聚合（任意文档内容变化都能感知）"""
+    con = sqlite3.connect(db_path)
+    try:
+        return con.execute('SELECT COUNT(*), COALESCE(MAX(id),0), '
+                           'COALESCE(GROUP_CONCAT(text_hash),\'\') FROM docs '
+                           'WHERE embedding IS NOT NULL').fetchone()
+    finally:
+        con.close()
 
 
 def load_matrix(db_path):
     global _mat, _meta, _db_mtime
     con = sqlite3.connect(db_path)
     rows = con.execute('SELECT id, sid, seq, kind, text, embedding FROM docs WHERE embedding IS NOT NULL').fetchall()
+    con.close()
     if not rows:
         return 0
     _mat = np.frombuffer(b''.join(r[5] for r in rows), dtype=np.float32).reshape(len(rows), -1)
     _meta = [(r[1], r[2], r[3], r[4]) for r in rows]
-    _db_mtime = os.path.getmtime(db_path)
+    _db_mtime = _content_sig(db_path)
     return len(rows)
 
 
 def refresh_if_needed(db_path):
+    """检测库变化并重载（2026-12-03）
+    WAL 模式下主库 mtime 不动，改用内容指纹：文档数 + 最大 id + hash 聚合。
+    每次检索只查一次轻量聚合 SQL（<1ms），可靠且不受 WAL checkpoint 影响。"""
+    global _db_mtime
     try:
-        if os.path.getmtime(db_path) > _db_mtime + 0.5:
+        sig = _content_sig(db_path)
+        if sig != _db_mtime:
             load_matrix(db_path)
+            _db_mtime = sig
     except Exception:
         pass
 

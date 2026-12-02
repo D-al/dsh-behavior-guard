@@ -18,10 +18,53 @@
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import sqlite3
 import sys
+
+
+def text_hash(text):
+    """内容指纹：用于检测文档正文变化（2026-12-03）"""
+    return hashlib.sha256(str(text or '').encode('utf-8')).hexdigest()[:16]
+
+
+def upsert_doc(con, sid, seq, kind, text, created, match_by_text=False):
+    """插入或更新文档；内容变化时清向量+同步FTS（返回 'insert'/'update'/None）
+    2026-12-03: 修复"改了库文件但向量/索引还是旧的"缺口。"""
+    text = text[:20000]
+    h = text_hash(text)
+    if match_by_text:
+        # live JSONL: ts 是每条记录的唯一标识；用 (sid, kind, created) 定位，
+        # 不能用 substr(text,1,80)——内容变了前缀也变，会导致插新行而非更新
+        row = con.execute('SELECT id, text_hash FROM docs WHERE sid=? AND kind=? '
+                          'AND created=? LIMIT 1',
+                          (sid, kind, created)).fetchone()
+    else:
+        row = con.execute('SELECT id, text_hash FROM docs WHERE sid=? AND seq=? AND kind=? LIMIT 1',
+                          (sid, seq, kind)).fetchone()
+    if row:
+        if row[1] == h:
+            return None  # 内容未变，真幂等
+        doc_id = row[0]
+        # FTS5 外部内容表：先删旧词条再插新词条
+        try:
+            con.execute("INSERT INTO docs_fts(docs_fts,rowid,text) VALUES('delete',?,?)",
+                        (doc_id, con.execute('SELECT text FROM docs WHERE id=?', (doc_id,)).fetchone()[0]))
+            con.execute('INSERT INTO docs_fts(rowid,text) VALUES(?,?)', (doc_id, text))
+        except sqlite3.Error:
+            pass
+        # 清向量 → vectorize 下次会重算
+        con.execute('UPDATE docs SET text=?, text_hash=?, embedding=NULL WHERE id=?', (text, h, doc_id))
+        return 'update'
+    cur = con.execute('INSERT INTO docs(sid,seq,kind,text,created,text_hash) VALUES(?,?,?,?,?,?)',
+                      (sid, seq, kind, text, created, h))
+    try:
+        con.execute('INSERT INTO docs_fts(rowid,text) VALUES(?,?)', (cur.lastrowid, text))
+    except sqlite3.Error:
+        pass
+    return 'insert'
 
 try:
     import zstandard as zstd
@@ -51,6 +94,15 @@ def connect(db_path=DEFAULT_DB):
         con.execute('ALTER TABLE docs ADD COLUMN embedding BLOB')
     except sqlite3.Error:
         pass  # 列已存在
+    # 内容指纹：检测已向量化文档的正文变化，避免"旧向量 + 新文本"语义错位（2026-12-03）
+    try:
+        con.execute('ALTER TABLE docs ADD COLUMN text_hash TEXT')
+    except sqlite3.Error:
+        pass
+    # 一次性回填：给历史文档补 hash（不改向量，避免全量重算）
+    for doc_id, txt in con.execute('SELECT id, text FROM docs WHERE text_hash IS NULL').fetchall():
+        con.execute('UPDATE docs SET text_hash=? WHERE id=?', (text_hash(txt), doc_id))
+    con.commit()
     try:
         con.execute('CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(text, content="docs", content_rowid="id")')
     except sqlite3.Error:
@@ -107,18 +159,9 @@ def index_session(con, path):
                 kind = 'summary'
         if not txt or len(txt.strip()) < 8:
                 continue
-        # 幂等：同 sid+seq+kind 不重复插
-        exists = con.execute('SELECT 1 FROM docs WHERE sid=? AND seq=? AND kind=? LIMIT 1',
-                                 (sid, seq, kind)).fetchone()
-        if exists:
-                continue
-        cur = con.execute('INSERT INTO docs(sid,seq,kind,text,created) VALUES(?,?,?,?,?)',
-                              (sid, seq, kind, txt[:20000], data.get('ts') or ''))
-        try:
-                con.execute('INSERT INTO docs_fts(rowid,text) VALUES(?,?)', (cur.lastrowid, txt[:20000]))
-        except sqlite3.Error:
-                pass
-        inserted += 1
+        # 2026-12-03: upsert —— 内容变了就更新并清向量，未变才跳过
+        if upsert_doc(con, sid, seq, kind, txt, data.get('ts') or ''):
+                inserted += 1
     return inserted
 
 
@@ -136,18 +179,10 @@ def index_live_jsonl(con, path):
             sid, tool, text = o.get('sid', ''), o.get('tool', ''), o.get('text', '')
             if not text or len(text) < 8:
                 continue
-            # 幂等：同 sid+tool+text前80字+ts 不重复
-            key = (sid, tool, text[:80], o.get('ts', ''))
-            if con.execute('SELECT 1 FROM docs WHERE sid=? AND kind=? AND substr(text,1,80)=? AND created=? LIMIT 1',
-                           (sid, 'live_' + tool, text[:80], o.get('ts', ''))).fetchone():
-                continue
-            cur = con.execute('INSERT INTO docs(sid,seq,kind,text,created) VALUES(?,?,?,?,?)',
-                              (sid, o.get('step'), 'live_' + tool, text[:20000], o.get('ts', '')))
-            try:
-                con.execute('INSERT INTO docs_fts(rowid,text) VALUES(?,?)', (cur.lastrowid, text[:20000]))
-            except sqlite3.Error:
-                pass
-            n += 1
+            # 2026-12-03: upsert（内容变了就清向量重算）
+            if upsert_doc(con, sid, o.get('step'), 'live_' + tool, text, o.get('ts', ''),
+                          match_by_text=True):
+                n += 1
     return n
 
 

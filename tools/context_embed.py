@@ -70,10 +70,33 @@ def cmd_embed(args):
     return 0
 
 
+def _text_hash(text):
+    import hashlib
+    return hashlib.sha256(str(text or '').encode('utf-8')).hexdigest()[:16]
+
+
 def cmd_vectorize(args):
+    """增量向量化。默认只补 NULL；--refresh 重算内容变了的；--force 全量重算。
+    2026-12-03: 修改库文件后必须能感知——靠 text_hash 检测，避免旧向量配新文本。"""
     db = sqlite3.connect(args.db)
-    rows = db.execute('SELECT id, text FROM docs WHERE embedding IS NULL ORDER BY id LIMIT ?',
-                      (args.limit,)).fetchall()
+    # 确保 text_hash 列存在（老库兼容）
+    try:
+        db.execute('ALTER TABLE docs ADD COLUMN text_hash TEXT')
+        db.commit()
+    except sqlite3.Error:
+        pass
+    if getattr(args, 'force', False):
+        rows = db.execute('SELECT id, text FROM docs ORDER BY id LIMIT ?', (args.limit,)).fetchall()
+    elif getattr(args, 'refresh', False):
+        # SQLite 无法在 SQL 算 sha256 → 取全部候选在 Python 侧比对 hash
+        # 条件：向量缺失 OR hash不符（内容变了）——两个都要重算
+        rows = db.execute('SELECT id, text, text_hash, embedding FROM docs ORDER BY id LIMIT ?',
+                          (args.limit,)).fetchall()
+        rows = [(i, t) for i, t, h, emb in rows
+                if emb is None or h != _text_hash(t)]
+    else:
+        rows = db.execute('SELECT id, text FROM docs WHERE embedding IS NULL ORDER BY id LIMIT ?',
+                          (args.limit,)).fetchall()
     if not rows:
         print('no docs need vectorize')
         return 0
@@ -86,8 +109,9 @@ def cmd_vectorize(args):
         except Exception as e:
             print('batch failed: %s' % str(e)[:120], file=sys.stderr)
             continue
-        for (doc_id, _), v in zip(chunk, vecs):
-            db.execute('UPDATE docs SET embedding=? WHERE id=?', (v.tobytes(), doc_id))
+        for (doc_id, txt), v in zip(chunk, vecs):
+            db.execute('UPDATE docs SET embedding=?, text_hash=? WHERE id=?',
+                       (v.tobytes(), _text_hash(txt), doc_id))
         db.commit()
         done += len(chunk)
         print('vectorized %d/%d (%.1fs)' % (done, len(rows), time.time()-t0), file=sys.stderr)
@@ -171,6 +195,8 @@ def main():
     sub.add_parser('health').set_defaults(func=cmd_health)
     p = sub.add_parser('embed'); p.add_argument('text', nargs='+'); p.set_defaults(func=cmd_embed)
     p = sub.add_parser('vectorize'); p.add_argument('--limit', type=int, default=10000)
+    p.add_argument('--refresh', action='store_true', help='recompute vectors for docs whose text changed')
+    p.add_argument('--force', action='store_true', help='recompute all vectors')
     p.add_argument('--batch', type=int, default=16); p.set_defaults(func=cmd_vectorize)
     p = sub.add_parser('search'); p.add_argument('query', nargs='+')
     p.add_argument('--limit', type=int, default=5); p.add_argument('--snippet', type=int, default=240)
