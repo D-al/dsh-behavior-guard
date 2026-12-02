@@ -5,39 +5,25 @@
 //   3. 全程 trace，可观测可回滚
 //   4. 用 agent.ctx.tools.restrict({allow}) —— 本机 rc.3 已静态验证存在
 
-export const POOL_VERSION = '1.0.0'
+export const POOL_VERSION = '1.1.0'  // 2026-12-02: CORE 从统一策略表派生
 
-// 核心工具（覆盖历史 95.7% 调用），任何场景都保留
-// 2026-12-02 修复：原生 read/edit/write/glob/grep 已在 agent/created 被 restrict deny 卸载，
-// 换成 smart_* —— 否则一旦 dynamicToolPoolEnabled=true，allow 白名单不含 smart_* 会把它们全裁掉。
-const CORE = ['pwsh', 'smart_read', 'smart_edit', 'smart_write', 'smart_glob', 'smart_grep',
-              'orchestrate', 'todo_write', 'present']
+// 2026-12-02 工具面×守卫融合：CORE 不再是手写清单，从 TOOL_POLICY 派生
+// （profiles:'*' 的工具即核心集）——避免两张表手工维护不一致
+import { surfaceForProfile, TOOL_POLICY } from './tool_surface_policy.mjs'
+const CORE = Object.keys(TOOL_POLICY).filter((n) => TOOL_POLICY[n].profiles === '*')
 
 // 场景扩展集：只在明确命中时追加
-const PROFILES = {
-  research: {
-    kw: [/搜索|联网|最新|网页|查资料|news|web|search|查一下|调研/i],
-    add: ['web_search', 'skill'],
-  },
-  image: {
-    kw: [/截图|图片|图像|看图|image|screenshot|视觉|读图/i],
-    add: ['read_image'],
-  },
-  team: {
-    kw: [/子代理|子任务|团队|并行|teammate|subagent|spawn|分工/i],
-    add: ['spawn_teammate', 'send_message', 'wait_agent', 'list_agents',
-          'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
-          'interrupt_agent'],
-  },
-  plan: {
-    kw: [/计划模式|先规划|exit.?plan|plan mode/i],
-    add: ['exit_plan_mode', 'ask_user_question'],
-  },
-  ask: {
-    kw: [/需要你决定|需要你拍板|请拍板|你选|ask.?user/i],
-    add: ['ask_user_question'],
-  },
+// 关键词保留在池（这是唯一的"语义路由"），工具清单从统一策略表派生
+const PROFILE_KW = {
+  research: [/搜索|联网|最新|网页|查资料|news|web|search|查一下|调研/i],
+  image:    [/截图|图片|图像|看图|image|screenshot|视觉|读图/i],
+  team:     [/子代理|子任务|团队|并行|teammate|subagent|spawn|分工/i],
+  plan:     [/计划模式|先规划|exit.?plan|plan mode/i],
+  ask:      [/需要你决定|需要你拍板|请拍板|你选|ask.?user/i],
 }
+const PROFILES = Object.fromEntries(Object.entries(PROFILE_KW).map(([name, kw]) => [
+  name, { kw, add: surfaceForProfile(name).filter((n) => !CORE.includes(n)) },
+]))
 
 // 已由 S22 在 harness 层拦截，工具面里不应再出现
 export const PERMANENT_DENY = ['job_output', 'job_kill', 'web_fetch']

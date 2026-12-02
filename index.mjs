@@ -55,6 +55,9 @@ import { evaluate as _evaluateToolRisk } from './tools/tool_risk_policy.mjs'
 import { detectCrossToolProbe as _detectCrossToolProbe } from './tools/cross_tool_probe.mjs'
 // 2026-12-02 集中式守卫预算账本（把 30+ 个拍脑袋阈值收敛到数据驱动的统一记账）
 import { createGuardLedger as _createGuardLedger, PRIORITY as _GUARD_PRIORITY } from './tools/guard_budget.mjs'
+// 2026-12-02 工具面×守卫融合：统一策略表（呈递+风险+守卫约束一份真相源）
+import { feedbackFromGuard as _feedbackFromGuard, TOOL_POLICY as _TOOL_POLICY } from './tools/tool_surface_policy.mjs'
+const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
 import { resolvePath as _resolvePath, formatDenyReason as _formatPathDeny } from './tools/path_resolver.mjs'
@@ -288,6 +291,8 @@ const DEFAULTS = {
   guardLedgerMode: 'record',   // 'record' | 'request'
   guardLedgerPerTurn: 3,
   guardLedgerPerSession: 12,
+  // 工具面×守卫融合：运行时 breaker/D1 触发只记账，下次 inbox 才收窄工具面
+  guardSurfaceFeedbackEnabled: true,
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -1398,6 +1403,18 @@ function resolveSafePathWithCfg(rawPath, cfg) {
 
 export function apply(ctx, config) {
   const cfg = { ...DEFAULTS, ...TURN_GUARD_DEFAULTS }
+
+  // 2026-12-02 工具面×守卫融合：运行时守卫信号账本（WeakMap，跨主/子 fiber 共享）
+  // 守卫在 tools/pre-execute 触发时只记账 + deny（即时效果），不改已 resolve 的 view；
+  // 下次 inbox/inserted（唯一合法改写点）读账本收窄 allow（结构效果）。
+  // 绝不在 pre-execute 里 restrict —— 会导致 UNKNOWN_TOOL（本机 12-01 实证）。
+  const _agentCap = new WeakMap()
+  const _capState = (agent) => {
+    if (!agent) return null
+    let st = _agentCap.get(agent)
+    if (!st) { st = { suppressedTools: new Set(), reasons: [] }; _agentCap.set(agent, st) }
+    return st
+  }
   // 重构阶段1：cfg 注入别名（调用点零改动，行为等价）
   const resolveSafePath = (p) => resolveSafePathWithCfg(p, cfg)
   // P0 修复：配置合并必须【先于】所有依赖配置的初始化（trace / SKILLS 原先读的是默认值，
@@ -1498,6 +1515,20 @@ export function apply(ctx, config) {
               return // 多场景命中 → fail-open 不裁剪
             }
             const allow = decision.allow.filter((n) => !_PERMANENT_DENY.includes(n))
+            // 2026-12-02 守卫信号回灌：账本里被 D1/断路器抑制的工具，下轮不呈递
+            // （只在 inbox/inserted 这里收窄——运行时改 view 会 UNKNOWN_TOOL）
+            const cap = _capState(agent)
+            if (cap && cap.suppressedTools.size) {
+              for (const t of cap.suppressedTools) {
+                // 核心工具不下架——它们是解决方案（如 smart_read），抑制的应是空转的旧模式
+                if (!_CORE_TOOLS.has(t)) {
+                  const i = allow.indexOf(t)
+                  if (i >= 0) allow.splice(i, 1)
+                }
+              }
+              trace({ ts: new Date().toISOString(), kind: 'tool_pool', status: 'guard-feedback',
+                suppressed: [...cap.suppressedTools], sid: String(agent?.session?.id || '').slice(0, 8) })
+            }
             try {
               const d = agent.ctx.tools.restrict({ allow })
               poolCtx.effect(() => d, `[tool-pool] ${decision.profile}`)
@@ -1798,6 +1829,15 @@ export function apply(ctx, config) {
         try {
           const bd = breaker.check(exec.name, exec.arguments || {}, null, st0, s0.step || 0)
           if (bd.decision === 'block' || bd.decision === 'terminate') {
+            // 2026-12-02 工具面×守卫融合：只记账 + deny，不改已 resolve 的 view
+            // （下次 inbox/inserted 才据此收窄 allow——运行时 restrict 会 UNKNOWN_TOOL）
+            if (cfg.guardSurfaceFeedbackEnabled !== false) {
+              const _cap = _capState(exec.agent)
+              if (_cap) {
+                _cap.suppressedTools.add(String(exec.name || ''))
+                if (_cap.reasons.length < 20) _cap.reasons.push(`${exec.name}:${bd.decision}@${s0.step || 0}`)
+              }
+            }
             trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'breaker_denied',
               tool: exec.name, count: bd.count, decision: bd.decision, step: s0.step })
             // 2026-11-29 第二轮 P2：门控假阳性审计——记录每次拦截，事后统计误拦率

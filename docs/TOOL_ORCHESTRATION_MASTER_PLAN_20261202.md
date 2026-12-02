@@ -676,3 +676,58 @@ SIEM 告警疲劳治理（TPR<5% 列为退休候选，top5 规则产 >60% 告警
 - 但**大多数守卫防的是真实问题**（重复读 1230 次、重复探测 274 次确认），只是**有效性未被证明**
 - 我之前的 p95 证据不足以辅助决策；现在交付的是"能证明/证伪守卫价值的实验基础设施"，
   以及明确的缺口清单——**没有一个守卫到了该删或该改阈值的证据强度**
+
+
+---
+
+## 14. 工具面 × 守卫闸门融合（2026-12-02 23:00）
+
+### 14.1 问题：两套系统互不相识
+- 工具池在 `agent/inbox/inserted` 按关键词裁剪一次；守卫在 `tools/pre-execute` 每次调用时拦
+- 两者没有数据流：工具池选出的工具守卫可能不认识；守卫表里 `rm/delete/shell` **根本不在工具面上**
+  （真实调用分布 top20 里没有它们，而 `pwsh` 728 次却不在风险表里）
+- 守卫触发后无法反馈到工具面
+
+### 14.2 调研结论：能结合，但必须按时序分层
+**铁律**：守卫是**运行时信号**，工具面是**会话级结构**，不能直接同步。
+- ❌ 运行时直接 restrict（pre-step / pre-execute）→ 本机已证 `UNKNOWN_TOOL`
+- ✅ **会话开始时**（唯一合法改写点 `agent/inbox/inserted`）：动态池 + 风险分级 + 守卫账本
+   合并成 capability manifest，一次 `restrict({allow})`
+- ✅ **运行时**（pre-execute）：守卫 deny + 明确理由 + 替代工具（ACI），决策写账本，**不改 view**
+- ✅ **下一安全窗口**（下次 inbox/inserted）：账本回灌，收窄 allow
+
+工业证据：
+- OpenAI Agents SDK `tool_input_guardrails` 三值（allow/rejectContent/throwException），
+  但**不适用于 handoff / 托管 MCP / 内置工具** → 佐证本机 handoff_gate/present_gate 是假想敌
+- Anthropic MCP annotations 全是 advisory hints，规范明言不应基于不可信 server 的 annotations 决策
+  → 本机静态表 + fail-open 是正确路径
+- LangGraph 选择性策略（只读自动放行、变更型拦截）；Google capability-based scopes / CAPMAS privilege intersection
+  → 统一能力令牌有理论依据但本机缺验证点，不做
+
+候选排序：① 风险+账本并入 inbox manifest（**采用**）② 工具自带守卫深化（已做）③ 能力令牌（过度设计，不做）
+
+### 14.3 落地
+1. **`tools/tool_surface_policy.mjs` 统一策略表**（37 单测）：每个工具同时声明
+   `risk` + `profiles`（呈递画像）+ `guard`（确定性约束：dedupKey/maxCalls/requireEvidence）。
+   一张表同时是"呈递真相源"和"守卫约束表"。
+2. **`dynamic_tool_pool.mjs` v1.1**：CORE 从 `profiles:'*'` 派生，扩展集从策略表派生，
+   关键词只做语义路由——消除两张表手工维护不一致（原 team 清单含 `team_task_*` 但策略表里没有）。
+3. **运行时账本回灌**（index.mjs）：
+   - apply 顶层 `WeakMap<agent, {suppressedTools, reasons}>`，跨主/子 fiber 共享
+   - breaker `block/terminate` 时**只记账 + deny**（`guardSurfaceFeedbackEnabled:true`）
+   - 下次 `inbox/inserted` 决策时读账本，非核心工具从 allow 移除；**核心工具不下架**
+     （smart_read 是解决方案，抑制的应是空转的旧模式）
+   - 时机硬约束注释：⛔ `restrict({allow})` 只允许出现在 inbox/inserted；pre-execute 改 view → UNKNOWN_TOOL
+
+### 14.4 验证
+- 单测：tool_surface_policy 37 / dynamic_pool 58 / tool_risk 21 / guard_budget 15 /
+  orchestrate 8 / orchestration_plan 14，全过
+- 端到端：会话 6830b662，模型报告 9 个工具（含 orchestrate），
+  `smart_glob` 成功、无 `UNKNOWN_TOOL`
+
+### 14.5 结论
+工具面与守卫**可以且应该有机结合**，但结合方式是"**一份策略表 + 两个时序层**"，
+不是"守卫实时改工具面"。本次把呈递/风险/守卫约束统一到一张表，
+并用 WeakMap 账本实现"运行时信号→下一窗口呈递"的安全回灌。
+这同时解决了 §13 审计发现的"防不存在的工具"问题——`rm/delete/shell` 从呈递策略移除，
+真实高频的 pwsh 纳入约束（maxCallsPerTurn=12）。
