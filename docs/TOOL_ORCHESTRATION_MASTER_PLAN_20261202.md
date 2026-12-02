@@ -337,8 +337,8 @@ edit 145 / working_directory 68 / ask_user_question 39 / present 33 / smart_read
 
 | 工具 | 错误率 | 改造机制 | 判定 |
 |---|---:|---|---|
-| working_directory | 87.7% (57/65) | basename 锚定，平移 smart_* | **P0 首选**（成本最低）|
-| pwsh | 74.1% (539/727) | 意图→命令渲染 + AST 安全拦截 + 只读白名单 | **P0 次选**（绝对量最大）|
+| working_directory | ~~87.7% (57/65)~~ **误判！** | 见 §9.9 根因纠错——不是路径参数错，是 dsh 栈溢出 | **暂缓**，先修 bug 而非改工具 |
+| pwsh | ~~74.1% (539/727)~~ **误判！** | 526 次失败中 522 次是栈溢出(99.2%)，真实命令错误仅 2 次 | **暂缓**，见 §9.9/§9.10 |
 | todo_write | 57.5% (65/113) | 状态机 + 幂等 + 枚举校验（add/done/update 意图）| P1 |
 | skill 名称锚定 | 未知 | 已注册名 enum + 编辑距离纠错 | P1 |
 | ask_user_question | 91.3% 但多为语义错 | 只做 options 必填/去重 | P2 谨慎 |
@@ -374,3 +374,103 @@ OpenHands PR#1695 显示 critic 误判 50 例中 45 例已有有效 patch → �
 函数名幻觉复核：历史 2（simple 1 + multiple 1）→ 改造后 2（multiple 2），**持平**，
 与本报告既有结论一致。子任务曾报 1→2 系切片口径差异，以「历史前100 vs 新后100、
 error_type 字符串精确匹配」为准。统计口径敏感，结论保守表述。
+
+
+### 9.9 重要纠错：working_directory 的 87.7% 不是参数错误（2026-12-02 20:30）
+
+**根因复核（推翻 §9.5 的优先级判断）**：
+此前 87.7% 失败率来自 `bench/_skill_drafts/draft-working_directory.md` 的 step 级 outcome 标签，
+被当作"路径参数填错"候选。查真实会话证据（`97521207`/`c7f8b755`）：
+- 所有 working_directory 调用参数都是 **`{}`（空对象，即"读取当前目录"）**，根本没有路径参数可锚定
+- tool/result 全部是 **`isError:true` + `Error: Maximum call stack size exceeded`**
+- 即：这是 dsh 内核的**栈溢出 bug**，不是模型的参数生成问题 → smart_* 锚定方案完全不适用
+
+**源码线索**：
+- 工具本体 `dsh-tool-working-directory/src/index.ts:33-44` 无问题：`{}` 走 `ctx.workingDirectory.ensure()`
+- 服务 `dsh-working-directory/src/index.ts:117-124` 在 `system-prompt/assemble` 里也调 ensure；
+  `:154-179` ensure 内部 `ctx.fs.resolve` + `ctx.waterfall('working-directory/access')`；
+  `:239-254` serialize 用 pending promise 链排队
+- `dsh-experimental-worktree/src/archive.ts:77` 监听 `working-directory/access`，但本机未启用 worktree
+- 版本 `dsh-working-directory 0.2.2-rc.3`（与 dsh 主版本一致）
+
+**结论与行动调整**：
+1. P0 首选从 working_directory 改为 **pwsh**（唯一真实的大样本字面量错误源），或先做 todo_write（低风险）
+2. working_directory 应作为 **dsh bug** 单独定位：需在栈溢出时抓 Node stack trace（下次 dsh 测试时复现）
+3. 这验证了「先查证据再动手」的必要性——代理指标（step status）+ 直觉差点导致改造错工具
+
+
+
+### 9.10 全局纠错：所有工具失败率都被栈溢出污染（2026-12-02 20:45）
+
+**逐工具复核失败原因（tool/result 的 isError + 首行文本）**：
+
+| 工具 | 失败总数 | 栈溢出 | 占比 | 真实错误 |
+|---|---:|---:|---:|---|
+| pwsh | 526 | **522** | **99.2%** | 2（job controller 缺失 / aborted）+ 2 harness 拦截 |
+| working_directory | 65 | 65 | 100% | 0 |
+| 全系统 | 5128 | 1655 | 32.3% | 真参数错误 ~306（6%，其中大量是 A/B 人为制造）|
+
+**结论反转**：§9.5 的整个「按失败率排工具改造优先级」表**失效**——
+那些失败率几乎全部来自同一个 dsh bug `Error: Maximum call stack size exceeded`，
+不是模型的参数字面量生成问题。smart_* 锚定对 working_directory / pwsh **没有适用场景**。
+
+**真正的杠杆重排**：
+1. **P0：定位并修栈溢出** — 影响 32.3% 调用、跨所有工具、且会级联（一个工具溢出后后续全溢出）。
+   历史文档 `PARAM_OFFLOAD_ANALYSIS_20261201.md:103` 早已标注「需单独修，但不在本任务范围」——现在它成了最大杠杆。
+2. P1：todo_write 状态机/幂等（部分真实价值，但也要先剔除栈溢出噪声再评估）
+3. P2：skill 名 enum 锚定（低成本）
+4. 不做：web_search query / 图片理解（语义判断）
+
+**方法论教训**：step 级 outcome 标签（status=FAIL）是**代理指标**，不等于参数错误。
+必须用 `tool/result` 的实际错误文本复核，否则会对着 bug 改错工具。本次差点把
+working_directory 和 pwsh 都按「路径/命令字面量错误」改造，实际两者真实错误合计仅 2 次。
+
+
+
+---
+
+## 10. P0 根因根治：栈溢出是我们自己的 hook 泄漏（2026-12-02 21:00）
+
+### 10.1 根因（推翻"dsh 内核 bug"的旧判断）
+历史文档 `PARAM_OFFLOAD_ANALYSIS_20261201.md` 把 1655/5128（32.3%）的
+`Error: Maximum call stack size exceeded` 归为"dsh 自身 bug，不在本任务范围"。
+**子任务源码定位 + 本次验证：根因在我们自己的 harness。**
+
+- `index.mjs` 的 `stateOf(id)` 在 `if (!s)` 分支内注册了 `tools/pre-execute` hook（旧 :1616）
+- 每个新会话首次 stateOf 都注册一个 → 1270 会话 = 1270 个 hook（全文无 states.delete/clear）
+- cordis waterfall 是 `next()` 递归嵌套（`cordis/src/events.ts:246-261`），每个 async hook 加深一层；
+  Node 约 2000 个带 Proxy 的 async hook 即抛 RangeError
+- 所有工具必经 `dsh-tools/src/pipeline.ts:200` 的 pre-execute；异常在 `:719-726` 转成栈溢出文本
+- **级联**：一旦某工具溢出，fiber 状态污染，后续所有工具全溢出（与工具/参数完全无关）
+- `next() called multiple times`（176 次）是同一深链异常的上层重试副产物
+
+### 10.2 修复（举一反三，一并解决同类问题）
+1. **hook 只注册一次**：模块级 `_preExecHookRegistered` 守卫，`ctx.on` 只在 apply 生命周期注册一次
+2. **per-session 数据移到 state 上**：原 `readCounts`/`readFacts` 是 stateOf 闭包变量，随 hook 泄漏；
+   改为 `s0.readCounts ||= new Map()`，hook 内局部变量指向 s0 的 map（变量名不变，最小改动）
+3. **状态容器 LRU 淘汰**（举一反三）：`states`/`goalAnchors`/`safetyFlagsMap` 原本无任何清理逻辑；
+   加 `MAX_STATES=200` + `STATE_TTL_MS=1h`，`stateOf` 命中更新 lastActiveAt，
+   超限时淘汰最老且 >1h 未活动的 state，并同步清理其 safetyFlags/goalAnchors
+   （`consumedFeedback` 不清——学习回注去重需长期保留）
+
+### 10.3 端到端验证（硬证据）
+- 修复前：全量 5128 tool/result 中 1655 次栈溢出（32.3%）；pwsh 526 次失败中 522 次是栈溢出（99.2%）
+- 修复后：重启 dsh 加载新代码，连续 3 个新会话（a94d98f5 / 93fe33e3 / cc7419e3），
+  每个调 smart_read + smart_glob 共 6 次工具调用 → **全部成功，0 错误**
+- 门禁 87/23（基线 81/23 + 新增测试全过，零新增失败）
+
+### 10.4 举一反三排查结果（同类问题扫描）
+| 排查项 | 结果 |
+|---|---|
+| harness 4 个 ctx.on 注册位置 | tools/pre-execute(修复后顶层守卫) / session-event / turn-stopping / pre-step 均只注册一次 ✅ |
+| ctx.inject 子 fiber 的 2 个 hook | agent/created + agent/inbox/inserted，WeakSet 防重复 ✅ |
+| dsh-session-bridge / dsh-approval-delegate | hook 在 apply 顶层 ✅ |
+| 状态容器清理 | states/goalAnchors/safetyFlagsMap 原无清理 → 已加 LRU ✅ |
+| consumedFeedback | 不清（设计如此，长期去重）✅ |
+
+### 10.5 结论与影响
+- **所有基于 step 级 FAIL 标签的"工具失败率"统计作废**（working_directory 87.7% / pwsh 74.1% 等）——
+  它们测的是栈溢出，不是工具参数错误。真实参数错误仅 ~6%（且大量是 A/B 人为制造）
+- **工具改造优先级重新定位**：没有"高失败率的常用工具"需要改造；真正的杠杆是修这个 bug
+- **方法论**：代理指标（step status）+ 直觉会导致对着 bug 改错工具；必须看 tool/result 的实际错误文本
+- 升级 dsh 无效——这是 harness 自身问题

@@ -1514,6 +1514,25 @@ export function apply(ctx, config) {
   // GOAL_ANCHOR-PATCHED (2026-11-26)
   // EXPERIMENT_FIXES-PATCHED (2026-11-26)
   const states = new Map()
+  // 2026-12-02 举一反三：与 hook 泄漏同类的「只增不减」问题——states/safetyFlagsMap 无清理，
+  // 1270 会话全驻留内存。保守淘汰：超过 200 个 state 时，淘汰最老且 >1 小时未活动的。
+  // Map 插入顺序天然近似 LRU（stateOf 命中时不重插，活跃会话不会被淘汰）。
+  const MAX_STATES = cfg.maxSessionStates ?? 200
+  const STATE_TTL_MS = cfg.stateTtlMs ?? 60 * 60 * 1000
+  function evictStaleStates(now) {
+    if (states.size <= MAX_STATES) return 0
+    let n = 0
+    for (const [k, v] of states) {
+      if (states.size - n <= MAX_STATES) break
+      if (v && now - (v.lastActiveAt || v.turnStartedAt || 0) < STATE_TTL_MS) continue
+      states.delete(k)
+      safetyFlagsMap.delete(k)
+      goalAnchors.delete(k)
+      goalAnchors.delete(k + ':stack')
+      n++
+    }
+    return n
+  }
   // 目标锚定（2026-11-26）：模块级持久化最初用户目标——state 在压缩后会重建，
   // 存在 s 上的 anchorInitial 会丢失，实测存档【初始任务】漂移了三次。
   // AUDIT_ALLFIX-PATCHED (2026-11-26)
@@ -1561,9 +1580,16 @@ export function apply(ctx, config) {
     maxInjectPerSession: cfg.verifyEvidenceMaxInject ?? 2,
   }, { trace })
 
+  // 2026-12-02 P0 栈溢出根治：tools/pre-execute hook 曾注册在 stateOf() 的 if(!s) 分支内，
+  // 每新会话注册一个（1270 会话 = 1270 个 hook）。cordis waterfall 是递归 next()，
+  // ~2000 个 async hook 即 RangeError: Maximum call stack size exceeded（32.3% tool/result 中招）。
+  // 修复：hook 用模块级 flag 只注册一次；per-session 的 readCounts/readFacts 移到 state 上。
+  let _preExecHookRegistered = false
   function stateOf(id) {
     let s = states.get(id)
+    if (s) s.lastActiveAt = Date.now()   // 2026-12-02: LRU 命中标记
     if (!s) {
+      evictStaleStates(Date.now())
       // 2026-11-30 失败族熔断：每会话独立实例（猜路径跨路径累计3次熔断；锚点只提示）
       const familyBreaker = new _FailureFamilyBreaker({}, { trace })
       s = { initial: '', step: 0, trail: [], turnInjections: 0, auditing: false,
@@ -1606,16 +1632,22 @@ export function apply(ctx, config) {
         lastIntentDriftStep: -99 }  // M3: 漂移时机（StepShield: 时机随机=没用）
       states.set(id, s)
     }
-  const readCounts = new Map()
-  const readFacts = new Map()  // P0/P3: basename -> {hash,step,digest,path}
   // ── read 门控（2026-11-27）：dsh tools/pre-execute waterfall 拦截 ──
   // 源码依据：dsh-tools/src/pipeline.ts:200 `ctx.waterfall(carrier,'tools/pre-execute',exec,...)`
   // 决策类型：{kind:'allow'} | {kind:'deny',reason} | {kind:'cancel'} | {kind:'ask'}
   // 设计：同文件第 N 次读且未带 offset → deny，把"别再读了"变成接口行为而非劝说。
+  // 2026-12-02 栈溢出根治：只注册一次；per-session 计数从 s 取（不再是闭包）。
   try {
+    if (!_preExecHookRegistered) {
+    _preExecHookRegistered = true
     ctx.on('tools/pre-execute', async (exec, next) => {
       const st0 = String(exec?.agent?.session?.id || '').replace(/^session-/, '')
       const s0 = states.get(String(exec?.agent?.session?.id || '')) || {}
+      // 2026-12-02 栈溢出根治：per-session 计数挂在 state 上（原为 stateOf 闭包，随 hook 泄漏）
+      s0.readCounts ||= new Map()
+      s0.readFacts ||= new Map()
+      const readCounts = s0.readCounts
+      const readFacts = s0.readFacts
       // ── 2026-12-02 M5：工具风险分级（readOnly 放行 / dangerous gate）──
       if (cfg.toolRiskMode && cfg.toolRiskMode !== 'off') {
         s0._riskConfirmed ||= new Set()
@@ -1809,9 +1841,10 @@ export function apply(ctx, config) {
       } catch { /* 门控失败按放行处理 */ }
       return next()
     }, { global: true })
-    info('behavior-guard: read 门控已注册（tools/pre-execute）')
-
-
+    info('behavior-guard: read 门控已注册（tools/pre-execute，全局唯一）')
+    } else {
+      info('behavior-guard: pre-execute hook 已存在，跳过重复注册（防栈溢出）')
+    }
   } catch (e) { info('behavior-guard: read 门控注册失败 ' + (e?.message || e)) }
 
     // S3：让 trace 自动带当前 state 的 turn/controlTotal（频次审计可区分跨轮/跨会话）
