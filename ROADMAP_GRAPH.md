@@ -40,8 +40,9 @@ anchors:
     verify: test_injection_scan.mjs 6/6 + trace kind injection_hit>0
     note: 规则层已在线，模型层 86M 未做
   ARGUMENT_OFFLOAD:
-    status: backlog
-    note: '2026-12-01 参数外包设计 docs/ARGUMENT_OFFLOAD_DESIGN_20261201.md；本机数据路径失败46%可救/old_string失败14.5%且模糊匹配救不了；L1引用化+L2确定性解析为核心，小模型仅L4歧义重排'
+    status: done
+    verify: 'tools/test_tool_pool.mjs 56/0 + test_tool_risk_policy 21/0 + test_cross_tool_probe 9/0 + test_dynamic_pool_timing 58/0；门禁86/23'
+    note: '2026-12-02 已完成：smart 5工具(路径锚定/行号定位)+原生卸载+工具整合进harness(A′ ctx.inject子fiber)+动态工具面(agent/inbox/inserted时机)。实测 native路径错误18.42% vs smart 0%；BFCL 94→96%(p=0.18不显著)。报告 docs/TOOL_ORCHESTRATION_MASTER_PLAN_20261202.md'
 edges:
 - - M1
   - ground
@@ -1362,15 +1363,14 @@ items:
   - kind: test_pass
     cmd: node tools/test_disabled_tools.mjs
     min: 1
-  what: harness能落地的工程:对已禁用入口(job_*/web_fetch)做调用拦截提示+描述触发条件审计+描述碰撞自检+保留低频关键能力;不做dsh
-    runtime工具面裁剪(做不到)
-  why: 全量37会话1959调用证明低频≠可砍;可行性校正:dsh无工具面裁剪hook,harness的writeTools只是内部计数——移除入口做不到,改为拦截提示
+  what: harness能落地的工程:对已禁用入口(job_*/web_fetch)做调用拦截提示+描述触发条件审计+描述碰撞自检+保留低频关键能力。2026-12-02 更正:旧结论"dsh runtime工具面裁剪做不到"已被证伪——独立插件 + ctx.inject 子fiber 可在 agent/created 用 restrict({deny}) 卸载原生、在 agent/inbox/inserted 用 restrict({allow}) 按任务裁剪，端到端实测生效(见 ARGUMENT_OFFLOAD 锚点)
+  why: 全量37会话1959调用证明低频≠可砍;旧可行性校正(dsh无工具面裁剪hook)只对harness顶层成立——正确路径是独立插件的 scoped ctx;harness的writeTools只是内部计数,不改工具面
   unlocks: []
   benefit_to_self: 减少参数错误导致的重复失败(D1/D2)，不占主模型注意力。
   cost: 中
   caveats:
   - 不按频次砍关键工具
-  - dsh runtime工具面动不了,只做harness层拦截
+  - 2026-12-02 更正：dsh runtime工具面可通过 scoped ctx 的 tools.restrict 动态裁剪（独立插件/ctx.inject子fiber），旧结论已作废
   - 改完回归43/43
   - M5已拍板
   abort_if: 无
