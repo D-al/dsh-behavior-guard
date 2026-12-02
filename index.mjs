@@ -81,6 +81,10 @@ import { validateAskStructure as _validateAskStructure } from './tools/ask_struc
 import { foldDecision as _foldDecision, foldedContent as _foldedContent } from './tools/context_error_fold.mjs'
 // 2026-12-02 上下文无限化：确定性事实卡（压缩后 append-only 重放，零 LLM、零 KV 后缀税）
 import { buildFactCard as _buildFactCard, factCardSig as _factCardSig } from './tools/context_fact_card.mjs'
+// 2026-12-02 无限上下文：实时归档工具结果到 JSONL（Python 侧建 FTS5 + 向量索引）
+import { createLiveArchive as _createLiveArchive } from './tools/context_live_archive.mjs'
+// 2026-12-02 无限上下文：按需外部记忆检索（append-only 注入）
+import { recallContext as _recallContext } from './tools/context_recall.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
@@ -298,6 +302,14 @@ const DEFAULTS = {
   // 2026-12-02 上下文无限化：压缩后确定性事实卡（append-only，零 LLM）
   factCardEnabled: true,
   factCardMaxChars: 4096,
+  // 2026-12-02 无限上下文：实时归档（append-only JSONL → Python 建索引）
+  contextArchiveEnabled: true,
+  contextArchivePath: 'D:/Brain/dsh-data/context_live.jsonl',
+  contextRecallEnabled: true,
+  contextRecallEverySteps: 2,
+  contextRecallLimit: 3,
+  contextRecallMaxChars: 1200,
+  contextRecallTimeoutMs: 8000,
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -1509,12 +1521,17 @@ export function apply(ctx, config) {
         // 时机：结果首次物化前替换 content，不改历史消息（避免 KV cache 后缀税 25-44s）
         // 策略：同一 (tool,errorCode) 第 2 次起折叠成一行锚点，保留首次完整错误线索
         // 边界：只折叠结构化错误；成功结果、首次错误一律原样通过
+        // 无限上下文归档器：所有工具结果 append-only 到 JSONL（零 KV 税）
+        const _liveArchive = cfg.contextArchiveEnabled !== false
+          ? _createLiveArchive({ path: cfg.contextArchivePath }) : null
         if (cfg.contextErrorFoldEnabled !== false) {
           const foldStates = new WeakMap()
           toolCtx.on('tools/post-execute', (exec, result, next) => {
             try {
               const agent = exec?.agent
               if (!agent || !result) return next()
+              // 归档所有原始结果（在折叠之前）——外部记忆保留完整证据，主上下文才折叠
+              if (_liveArchive) _liveArchive.record(exec, result)
               // 两类错误：结构化 isError + smart_* 的 "Error: " 包装（isError=false）
               const wrapped = !result.isError && /^Error: /i.test(
                 String(result?.value?.content ?? ''))
@@ -4000,6 +4017,37 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
               chars: txt.length })
           }
         } catch { /* 预取失败不影响主流程 */ }
+      }
+
+      // ── 2026-12-02 无限上下文：外部记忆按需注入 ──
+      // 时机：用户消息后的第一步（每轮一次），检索归档库的相关历史事实
+      // 关键：append-only 新消息，不改历史 → 零 KV 后缀税；检索失败 fail-open
+      // 每 N 步检索一次（不依赖 turn——实测 turn 常常不更新导致永不触发）
+      const _recallEvery = Number(cfg.contextRecallEverySteps) || 4
+      const _recallDue = (s.step || 0) > 0 && s.lastRecallStep !== s.step
+        && (!s.lastRecallStep || s.step % _recallEvery === 0)
+      if (cfg.contextRecallEnabled !== false && _recallDue) {
+        s.lastRecallStep = s.step
+        try {
+          const q = String(s.latest || s.initial || '')
+          trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'context_recall_check',
+            step: s.step, qLen: q.length, enabled: cfg.contextRecallEnabled !== false })
+          if (q.length >= 6) {
+            const rec = _recallContext(q, {
+              limit: cfg.contextRecallLimit || 3,
+              maxChars: cfg.contextRecallMaxChars || 1200,
+              timeoutMs: cfg.contextRecallTimeoutMs || 20000,
+            })
+            if (!rec) trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'context_recall_miss',
+              step: s.step, qLen: q.length })
+            if (rec && rec.text) {
+              decision = { ...decision, messages: [...(decision.messages || []),
+                createMessage(rec.text, 'context-recall', s)] }
+              trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'context_recall_injected',
+                hits: rec.hits, chars: rec.text.length, ms: rec.ms, step: s.step })
+            }
+          }
+        } catch { /* 检索失败不影响主流程 */ }
       }
 
       // ── 2026-11-29 P0-2：行动账本 + 事实校正注入 ──

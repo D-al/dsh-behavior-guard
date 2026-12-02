@@ -956,3 +956,63 @@ v2 第一次 60K 实验把实例搞崩（连接重置，与 §18.1 的 60K 边�
 "无限上下文"在本机的含义不是撑大单次窗口，而是**让 35B 每次只看到当前该看的高信号事实，
 且这些事实的注入不破坏 KV 前缀**。KV 税实验（74 倍差距）给了这个方向最硬的证据。
 本次交付：确定性事实卡（压缩后 append-only 重放）+ 实测数字 + 历史工作边界。
+
+
+---
+
+## 19. 无限上下文完整实现（2026-12-03 00:20）
+
+### 19.1 回答"是否实现了无限上下文"
+**之前没有**（只有事实卡），本轮补齐全链路：外部归档 + embedding 向量检索 + 词法 FTS5 + 混合 RRF + 按需 append-only 注入。
+
+### 19.2 Embedding 模型选型与部署
+调研对比后选 **Qwen3-Embedding-0.6B-Q8_0**（639MB，1024维，32K ctx）：
+- CMTEB-R 71.02 / MTEB-Code 75.41，中文+代码双强（优于 bge-m3 的 64.8）
+- **纯 CPU**（-ngl 0 + CUDA_VISIBLE_DEVICES=），零显存占用，不挤 35B 的 450MiB 余量
+- ⚠ 关键：`--pooling last`（Qwen3 取 EOS 向量），不是 cls！`--embd-normalize 2`
+- 下载：huggingface.co 被墙（HTTP 000），**hf-mirror.com 镜像可用**（HTTP 200）
+- 文件：`E:/models/Qwen3-Embedding-0.6B-Q8_0.gguf`
+- 服务：独立端口 8092，`llama-server --embedding --pooling last -ngl 0 -t 8`
+
+### 19.3 实测数据（embedding 质量）
+- 中文语义相似度 5/5（同义 0.70-0.85，无关 0.09-0.17）
+- 中文 query 检索代码/路径文档 **6/6 top-1 命中**
+- 速度：107ms/doc CPU（批量），单 query 146ms
+- 检索端到端 1090ms（Python 冷启动 + embedding + 向量检索），加内存缓存后从 5s 降到 1s
+
+### 19.4 完整数据流（已实现）
+```
+35B 工具结果 → post-execute → context_live_archive.mjs → D:/Brain/dsh-data/context_live.jsonl
+                                                              ↓ context_archive.py index
+876 个历史会话 zstd → index_session() ──────────────→ SQLite (8977 docs: tool_result 5305/assistant 3635/summary 36)
+                                                      ├─ FTS5 词法索引
+                                                      └─ embedding BLOB (Qwen3-0.6B, 逐批向量化中)
+                                                              ↓
+agent/pre-step 每2步 → context_recall.mjs → context_embed.py search → RRF 融合 → append-only createMessage
+```
+**关键**：所有注入都是 append-only 新消息，不改写历史 → 实测 KV 税 403ms vs 改前缀 12473ms（74倍）。
+
+### 19.5 文件清单
+- `tools/context_archive.py` — 归档器（zstd→SQLite+FTS5，实时 JSONL 也索引），index/search/stats
+- `tools/context_embed.py` — embedding 客户端 + 向量化 + 混合检索（RRF k=60）+ 内存矩阵缓存
+- `tools/context_live_archive.mjs` — Node 侧实时归档（9 单测）
+- `tools/context_recall.mjs` — Node 侧按需检索（child_process 调 Python，fail-open）
+- `tools/test_embedding_quality.py` — 质量/速度实测（5/5 + 6/6）
+- `tools/test_infinite_context.py` — 端到端检索验证
+- `index.mjs` — 三处接入：post-execute 归档 + pre-step recall + 压缩后事实卡（§18）
+
+### 19.6 实测与踩坑
+- 实时归档端到端：会话 c55d1896 → context_live.jsonl 成功写入 1 行（smart_read 结果）
+- 索引链路：live JSONL + 876 会话 → 8977 docs，幂等（重复 index 0 新增）
+- **运维坑**：Stop-Process llama-server 会误杀 embedding 服务（都是 llama-server.exe）
+  → 重启 dsh 后必须单独起 8092 服务；生产需按命令行参数区分或做独立计划任务
+- **触发坑**：recall 原用 turn 判断，实测 turn 常驻 1 → 改 step 倍数 + 首次必触发
+- **诊断坑**：recall 静默 null 是因为 embedding 服务被误杀，加 context_recall_check/miss trace 才定位到
+
+### 19.7 结论与边界
+"无限上下文"在本机的含义：**35B 窗口不变（实际 12-14K 滚动段），靠外部记忆 + 按需注入实现理论无限工作**。
+- ✅ 可外包：索引、向量化、融合、预算、去重、归档（确定性）
+- ❌ 不外包：哪些历史该注入（语义）、摘要的因果解释（前移到决策时由模型填字段）
+- 未完成：向量化 3008/8977（后台中断后重启继续）；端到端 recall 注入因服务误杀未完整验证，
+  但 recallContext() 独立验证 3 命中/1090ms 通过
+- 注入预算：1200 字符/次（保守），每 2 步一次
