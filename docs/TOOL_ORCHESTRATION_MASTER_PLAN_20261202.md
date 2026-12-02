@@ -1172,3 +1172,64 @@ python tools/context_embed.py --db <db> vectorize --force     # 全量重算
 **"无限上下文"在实现层面成立**：35B 窗口不变（12-14K 滚动段），靠外部归档 + 语义召回 + append-only 注入，能跨会话取回任意久远的历史事实。实测答案层证据（DECISION-7391-B）是最强证明。
 
 **待补**：实时入库守护 + 服务持久化（按需拉起已可用）。语义判断仍留给 35B，确定性层只做归档/索引/检索/注入。
+
+
+---
+
+## §23 服务与探针合并进 harness 插件（2026-12-03）
+
+### 目标
+把散落在插件外的长驻服务（embedding 8092 / recall 8093）收进 harness 插件，
+做到**同生命周期**（dsh 起则服务起、dsh 停则服务停）与**可移植**（换机器只改配置）。
+
+### 盘点结论（4 类组件）
+| 类别 | 组件 | 处理 |
+|---|---|---|
+| 长驻服务（散落） | embedding 8092 / recall 8093 | ✅ 本次收进插件 `ctx.effect` |
+| 长驻服务（已有插件） | router 8081 / classifier 9899 | 保持独立 autostart 插件，同款 `ctx.effect` 模式，不重写 |
+| 分类器 | 注入检测 86M ONNX（classifier_service.py）| 已在独立插件；S6/工具池/task_profile 等规则分类器早已在 harness 内 |
+| 探针/工具脚本 | 49 个（*probe*/*watch*/*audit*/*check*） | 已在插件 `tools/`，`package.json files` 含 `tools/` → 随插件分发，非服务不需生命周期 |
+
+### 实现
+**`tools/context_services.mjs`**（插件内服务管理器，17 单测）：
+- `registerContextServices(ctx, config)` 在 `apply()` 配置合并后调用，用 `ctx.effect` 管理生命周期
+- `resolveServiceConfig(config)`：路径走 **config > 环境变量 > 候选自动探测** 三层回退，零机器专属硬编码
+- `probePort()` 端口探测幂等：已运行则跳过，避免重复 spawn
+- spawn 参数：`detached + CREATE_NO_WINDOW + stdio 重定向日志`，env 注入 `CUDA_VISIBLE_DEVICES=''` 确保 embedding 不吃 35B 显存
+- disposer：`taskkill /PID /T /F` 精确杀进程树（本机验证的唯一可靠 Windows kill）
+- `autoIndex`：每 60s 增量 `index` + `vectorize --refresh`，补上"JSONL→入库非实时"缺口
+
+**可移植配置**（`cordis.patch.yml` 的 `contextServices:` 块）：
+```
+contextServices:
+  enabled: true
+  autoIndex: true
+  indexIntervalMs: 60000
+  # python / llamaExe / model / db / sessionGlob / liveJsonl 留空则自动探测
+```
+换机器只改这里；也支持环境变量 `CTX_PYTHON`/`CTX_LLAMA_EXE`/`CTX_EMB_MODEL_PATH` 等覆盖。
+
+**Python 侧配置化**：`context_embed.py` / `context_archive.py` / `context_recall_server.py` 的 DB 路径、会话 glob、embedding URL/端口/模型名全部改为环境变量优先。
+
+### 强杀 dsh 的孤儿进程问题（实测踩坑 → 修复）
+- **现象 1**：`Stop-Process -Force dsh` 后 8092/8093 变孤儿（disposer 来不及跑）
+- **修复**：父进程看门狗——recall server 加 `--parent-pid` 参数自检；embedding 用 `service_watchdog.py` 中间层
+- **现象 2**：watchdog 监控的 `process.pid` 是插件 fiber 进程，dsh 重启时它先死但主进程还在 → watchdog 误杀刚起的服务
+- **修复**：改为监控 `harness_alive()`（Windows `tasklist /FI IMAGENAME eq DeepSeek Harness.exe`），dsh 整体退出才清理，reload 不误杀
+
+**端到端验证**（两轮循环）：
+```
+强杀 dsh → 8092=DOWN 8093=DOWN（无孤儿）
+重启 dsh → 8092=UP   8093=UP  （插件自动拉起，watchdog 不误杀）
+再强杀   → 两个都 DOWN
+再重启   → 两个都 UP
+```
+进程树证据：8092/8093 的父进程 PID 均为 `DeepSeek Harness.exe`，**同生命周期成立**。
+
+### 功能回归
+重启后 recall 检索：`hits=3 via=server ms=308 含针=是`（记忆针 DECISION-7391-B 仍可召回）。
+门禁 100/23（基线不变）。
+
+### 结论
+服务生命周期问题彻底解决：**不再需要 restart_services.ps1 / 计划任务 / Start-Process**，
+插件 apply 自动拉起、dispose/强杀自动清理，路径可移植。

@@ -71,8 +71,9 @@ try:
 except ImportError:
     zstd = None
 
-DEFAULT_DB = 'D:/Brain/dsh-data/context_archive.sqlite3'
-SESSION_GLOB = 'D:/Brain/dsh-data/sessions/**/session.v4.jsonl.zstd'
+# 可移植配置（2026-12-03）：环境变量 > 原默认值。
+DEFAULT_DB = os.environ.get('CTX_ARCHIVE_DB', 'D:/Brain/dsh-data/context_archive.sqlite3')
+SESSION_GLOB = os.environ.get('CTX_SESSION_GLOB', 'D:/Brain/dsh-data/sessions/**/session.v4.jsonl.zstd')
 
 
 def connect(db_path=DEFAULT_DB):
@@ -189,7 +190,7 @@ def index_live_jsonl(con, path):
 def cmd_index(args):
     con = connect(args.db)
     # 先索引实时 JSONL（如果有）
-    live = getattr(args, 'live', 'D:/Brain/dsh-data/context_live.jsonl')
+    live = getattr(args, 'live', None) or os.environ.get('CTX_LIVE_JSONL', 'D:/Brain/dsh-data/context_live.jsonl')
     n_live = index_live_jsonl(con, live)
     con.commit()
     if n_live:

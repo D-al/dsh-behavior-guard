@@ -123,10 +123,45 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=8093)
     ap.add_argument('--db', default=DEFAULT_DB)
+    ap.add_argument('--parent-pid', type=int, default=0,
+                    help='watchdog: exit when parent process dies (avoids orphans on hard kill)')
+    ap.add_argument('--parent-poll', type=float, default=2.0, help='parent check interval seconds')
     args = ap.parse_args()
     n = load_matrix(args.db)
-    print('recall server ready: %d vectors, port %d' % (n, args.port), flush=True)
+    print('recall server ready: %d vectors, port %d parent=%d' % (n, args.port, args.parent_pid), flush=True)
+
+    # 父进程看门狗（2026-12-03）：dsh 被强杀时 ctx.effect disposer 来不及跑，
+    # detached 子进程会变孤儿。轮询父进程 PID，父死则 os._exit 立刻退出。
+    if args.parent_pid > 0:
+        import threading
+        def watchdog():
+            while True:
+                time.sleep(args.parent_poll)
+                if not _process_alive(args.parent_pid):
+                    print('parent %d gone, exiting' % args.parent_pid, flush=True)
+                    os._exit(0)  # 不走 finally（无状态服务，直接退出最可靠）
+        t = threading.Thread(target=watchdog, daemon=True)
+        t.start()
+
     ThreadingHTTPServer(('127.0.0.1', args.port), Handler).serve_forever()
+
+
+def _process_alive(pid):
+    """跨平台判断进程存活：Windows 用 os.kill(pid,0)，Unix 同样可用"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return bool(ok) and code.value == 259  # STILL_ACTIVE
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
 
 
 if __name__ == '__main__':

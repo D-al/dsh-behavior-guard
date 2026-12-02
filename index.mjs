@@ -85,6 +85,8 @@ import { buildFactCard as _buildFactCard, factCardSig as _factCardSig } from './
 import { createLiveArchive as _createLiveArchive } from './tools/context_live_archive.mjs'
 // 2026-12-02 无限上下文：按需外部记忆检索（append-only 注入）
 import { recallContext as _recallContext } from './tools/context_recall.mjs'
+// 2026-12-03：上下文服务（embedding 8092 + recall 8093）收进插件生命周期
+import { registerContextServices as _registerContextServices } from './tools/context_services.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
@@ -1447,6 +1449,17 @@ export function apply(ctx, config) {
   // 依赖配置的初始化放在合并之后
   const trace = makeTracer(cfg, ctx)
   const SKILLS = cfg.skillsEnabled ? loadSkills(cfg.skillsDir) : []
+
+  // ── 2026-12-03 上下文服务同生命周期（embedding 8092 + recall 8093）──
+  // 之前靠 restart_services.ps1 外部启动 → 随 PowerShell 会话退出而挂。
+  // 现在 ctx.effect 内 spawn，插件卸载/dsh 退出时 taskkill /T /F 精确清理。
+  // 路径全部走 config > 环境变量 > 自动探测，换机器只改 cordis.patch.yml。
+  let _contextServices = null
+  try {
+    _contextServices = _registerContextServices(ctx, config)
+  } catch (e) {
+    try { ctx.logger?.warn?.('[context-services] register failed: ' + String(e?.message || e)) } catch {}
+  }
 
   // 学习闭环 appenders（cfg 合并后创建，路径以 preset 为准）
   // outcomeCaptureEnabled 是 GitHub v2.8 的开关名；learningEnabled 是运行版学习闭环总开关。

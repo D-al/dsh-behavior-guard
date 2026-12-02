@@ -25,11 +25,13 @@ try:
 except ImportError:
     np = None
 
-EMB_URL = os.environ.get('CTX_EMB_URL', 'http://127.0.0.1:8092/v1/embeddings')
-EMB_MODEL = 'Qwen3-Embedding-0.6B-Q8_0'
+# 可移植配置（2026-12-03）：环境变量 > 原默认值。插件 ctx.effect 启动时注入这些变量。
+EMB_PORT = int(os.environ.get('CTX_EMB_PORT', '8092'))
+EMB_URL = os.environ.get('CTX_EMB_URL', 'http://127.0.0.1:%d/v1/embeddings' % EMB_PORT)
+EMB_MODEL = os.environ.get('CTX_EMB_MODEL', 'Qwen3-Embedding-0.6B-Q8_0')
 # Qwen3 官方检索指令前缀（+1~5% 分数）；只加在 query 上，文档不加
 QUERY_PREFIX = 'Instruct: Given a Chinese query, retrieve relevant passages\nQuery: '
-DEFAULT_DB = 'D:/Brain/dsh-data/context_archive.sqlite3'
+DEFAULT_DB = os.environ.get('CTX_ARCHIVE_DB', 'D:/Brain/dsh-data/context_archive.sqlite3')
 
 
 def embed_one(text, is_query=False, timeout=30):
