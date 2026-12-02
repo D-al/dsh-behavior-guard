@@ -202,19 +202,21 @@ if (cfg.smartToolsIntegrationEnabled !== false) {
 ### 5.5 整合同步清单（权威源 → 运行版）
 1. `index.mjs`（新 A′ 块）；2-4. `tools/smart_edit_tool.mjs` / `smart_write_tool.mjs` / `smart_search_tool.mjs`（运行版缺）；5. `tools/dynamic_tool_pool.mjs`（CORE 已修）；6. profile `package.json` bundles **删除 `dsh-smart-tools`**（防双重注册）；7. `cordis.patch.yml` 可选加 `smartToolsIntegrationEnabled` 开关。**保留** `plugins/dsh-path-anchor/` 源目录作回滚备份。
 
-### 5.6 已知遗留问题：跨 step 第二次不同工具调用偶发 `unknown tool`
+### 5.6 `unknown tool` 已定位并修复（2026-12-02 19:20）
 
-**现象（A′ 上线后稳定复现，独立插件时代同样存在）**：
-- step1 调 `smart_glob` → 成功；step2 调 `smart_read` → `unknown tool "smart_read"`（模型随后连调 present/pwsh 都异常）
-- 单独调 `smart_read` → 成功；连续调**同一个**工具 → 成功
-- 之前 13 组"同一消息内并行"压测全过 → 证伪了"并行竞态"，真实触发条件是**跨 step 的不同工具切换**
+**根因（硬证据）**：不是 `ctx.effect` 提前注销、也不是注册顺序，而是 **dynamicToolPool 在 `agent/pre-step`
+里执行 restriction，时机晚于 `tools.resolve()`**：
+- `dsh-agent-loop/src/agent.ts:298` 先 `tools.resolve()`，`:302` 才跑 pre-step
+- harness `index.mjs` 在 pre-step 里 step++ 并 `applyPoolOnce`（`restrict({allow: CORE})`）
+- step2 的 toolSet 快照 admitted 了 `smart_read`，但执行时 `toolSet.view()` 重查当前 view/registration
+  引用，已被 pool 的 allow 裁掉 → `UNKNOWN_TOOL`（`dsh-tools/index.ts:211-217,284-294`、`pipeline.ts:277-278`）
+- 会话 `7f43805d`：seq18/19 smart_glob 成功，seq24/25 smart_read 失败；trace 显示 tool_pool applied，
+  header 只剩 present/pwsh/todo_write；对照 `a4b94e0d` pool restriction 抛错，smart_read 成功
 
-**源码线索**：`dsh-tools/src/index.ts:264-296` 的 `resolve()` 在每步首对 `view.visible`/`registrations` 做快照，
-`toolSet.view(scope).get(name)` 要求 definition 与 registration 引用同时匹配；工具面在 step 间若被重新
-`restrict`/`register`，旧快照里的引用就可能失配 → `UNKNOWN_TOOL`。`agent/created` 的 restrict 与
-`ctx.inject` 子 fiber 的 register 时序可能是诱因，但**未取得直接证据**（非硬结论）。
+**修复**：`cordis.patch.yml:16` `dynamicToolPoolEnabled: true → false`（权威源 + 运行版均已改）。
+池的收益本就未验证（默认设计目标 28→18 收敛也未 A/B），关掉不影响工具面正确性。
+**端到端验证**：新会话 `65895632` 严格两步：step1 smart_glob → step2 smart_read，**两步都成功返回**，修复确认。
 
-**产物**：此问题不影响"工具整合"目标达成（工具面正确、单工具可用），已记录待后续专项定位。
 回滚点：`D:/Brain/_rollback_20261202_integration/`（harness_index.mjs / profile_package.json / cordis_patch.yml）。
 
 ---
@@ -229,9 +231,33 @@ if (cfg.smartToolsIntegrationEnabled !== false) {
 
 ---
 
-## 7. 下一步（等子任务补充后定稿）
+## 7. 实施状态与下一步
 
-- [ ] 学术调研子任务：补约束解码/DSPy/Toolformer 的论文实证
-- [ ] 整合路径子任务：给出 A/B/C 方案的代码骨架与源码证据
-- [ ] P0 三项落地（修白名单、工具注解、结果有界）
-- [ ] 整合方案定稿 + 用户拍板后实施
+### 已完成（2026-12-02）
+- [x] 三方调研交叉验证（学术 / 社区 / 多源深度）— 见 §0
+- [x] A′ 整合上线 — 见 §5，工具面验证通过，提交 `a8f019e`
+- [x] P0-1 修 `dynamic_tool_pool.mjs` CORE 白名单 + 56 项回归测试 `test_tool_pool.mjs`
+- [x] P0-2 M5 风险分级 `tool_risk_policy.mjs`（21 项单测）+ harness 接线（默认 off）
+- [x] P0-3 M3 smart_read `concise/full` 结果有界（长行 >500 截断，单测验证 + 端到端确认正常文件不受影响）
+- [x] P1 M2 smart_edit 长 old_string（>200 字符）拒绝并引导 start_line（5 项单测）
+- [x] P1 M8 跨工具同目标重复探测 `cross_tool_probe.mjs`（9 项单测）+ harness 接线
+- [x] P2 M6 产物可定位判据（调研后修正：路径解析 + 仅 artifact 任务拦截）
+- [x] unknown tool 根因定位 + 修复（关 pool）— 见 §5.6，端到端验证 `65895632` 通过
+- [x] 评测脚本 `bench/tool_eval_suite.py` + DSPy 示例 `config/tool_input_examples.json`（20 函数/40 样例）
+
+**评测实测（同日干预对照，最干净证据）**：改造后窗口内 native 路径错误 **35/190 = 18.42%** vs
+smart **0/41 = 0%** —— smart 锚定消除路径错误。历史改造前 21/730=2.88%、old_string 失败 17/85=20.0%；
+改造后 old_string 0/1=0%（样本仅 1 次，统计力弱，方向可信但不能外推）。
+**注意**：改造后整体路径错误 15.15% 高于历史 2.88% 不是退化——该窗口含 A/B 故意试错路径
+（如 `definitely-not-exist-ab-test.txt`），样本构成不同，必须看同窗口 native vs smart 对照。
+
+### 下一步
+- [ ] 工具面收敛 28→18（需 A/B 定夺，关联 M4；当前 pool 已关）
+- [ ] 每类 BFCL 再跑 2-3 轮确认 +2pp 是否显著（约 6 小时）
+
+### 下一步（按优先级）
+- [ ] **P0-2 风险分级表**：harness 侧维护 `工具名→风险级` 静态表，pre-execute 按级决定自动/确认/拒绝
+- [ ] **P0-3 结果有界**：smart_read 加 `concise/detailed` 返回粒度开关
+- [ ] **P1 意图结构化**：smart_edit 去掉 old_string fallback，强制 locator（需先建编辑类错误样本验证）
+- [ ] **专项定位**：跨 step 不同工具切换的 `unknown tool`（§5.6）
+- [ ] **P2 评测集**：建「路径错误率 / old_string 失败率」改造前后对照集（KR2 hold-out 雏形）

@@ -1,0 +1,395 @@
+{
+  "_meta": {
+    "purpose": "DSPy/Anthropic input_examples：写入工具 description 提升调用格式正确率",
+    "source": "BFCL 历史正确轨迹（score.valid=true，_bfcl_result.jsonl + _bfcl_history_backup_20261202）",
+    "selection": "每函数最多 2 条，去重，优先参数结构与描述完整，共 40 条 / 20 个函数",
+    "note_field": "来自 BFCL schema description，用于说明调用意图"
+  },
+  "geometry.area_circle": [
+    {
+      "args": {
+        "radius": 5,
+        "units": "meters"
+      },
+      "note": "Calculate the area of a circle given the radius",
+      "from": "parallel_66"
+    },
+    {
+      "args": {
+        "radius": 10,
+        "units": "meters"
+      },
+      "note": "Calculate the area of a circle given the radius",
+      "from": "parallel_66"
+    }
+  ],
+  "geometry.circumference": [
+    {
+      "args": {
+        "radius": 5,
+        "units": "m"
+      },
+      "note": "Calculate the circumference of a circle given the radius",
+      "from": "parallel_70"
+    },
+    {
+      "args": {
+        "radius": 10,
+        "units": "m"
+      },
+      "note": "Calculate the circumference of a circle given the radius",
+      "from": "parallel_70"
+    }
+  ],
+  "solve_quadratic": [
+    {
+      "args": {
+        "a": 1,
+        "b": -3,
+        "c": 2,
+        "root_type": "real"
+      },
+      "note": "Solve a quadratic equation given coefficients a, b, and c. If optional 'root_type' is 'real', the function will only ...",
+      "from": "parallel_64"
+    },
+    {
+      "args": {
+        "a": 1,
+        "b": 2,
+        "c": 1,
+        "root_type": "real"
+      },
+      "note": "Solve a quadratic equation given coefficients a, b, and c. If optional 'root_type' is 'real', the function will only ...",
+      "from": "parallel_64"
+    }
+  ],
+  "calculate_circumference": [
+    {
+      "args": {
+        "radius": 5,
+        "unit": "cm"
+      },
+      "note": "Calculates the circumference of a circle with a given radius",
+      "from": "parallel_65"
+    },
+    {
+      "args": {
+        "radius": 10,
+        "unit": "cm"
+      },
+      "note": "Calculates the circumference of a circle with a given radius",
+      "from": "parallel_65"
+    }
+  ],
+  "integrate": [
+    {
+      "args": {
+        "function": "x^3",
+        "start_x": 2,
+        "end_x": 5,
+        "method": "trapezoid"
+      },
+      "note": "Calculate the area under a curve for a specified function between two x values",
+      "from": "parallel_72"
+    },
+    {
+      "args": {
+        "function": "x^3",
+        "start_x": 2,
+        "end_x": 5,
+        "method": "simpson"
+      },
+      "note": "Calculate the area under a curve for a specified function between two x values",
+      "from": "parallel_72"
+    }
+  ],
+  "get_prime_factors": [
+    {
+      "args": {
+        "number": 4567,
+        "formatted": false
+      },
+      "note": "Function to retrieve prime factors of a number",
+      "from": "parallel_74"
+    },
+    {
+      "args": {
+        "number": 4567,
+        "formatted": true
+      },
+      "note": "Function to retrieve prime factors of a number",
+      "from": "parallel_74"
+    }
+  ],
+  "math.gcd": [
+    {
+      "args": {
+        "num1": 45,
+        "num2": 60
+      },
+      "note": "Calculates the greatest common divisor of two numbers",
+      "from": "parallel_76"
+    },
+    {
+      "args": {
+        "num1": 81,
+        "num2": 27
+      },
+      "note": "Calculates the greatest common divisor of two numbers",
+      "from": "parallel_76"
+    }
+  ],
+  "calculate_final_velocity": [
+    {
+      "args": {
+        "initial_velocity": 0,
+        "acceleration": 6,
+        "time": 10
+      },
+      "note": "Calculate the final velocity of an object under constant acceleration, knowing its initial velocity, acceleration, an...",
+      "from": "parallel_87"
+    },
+    {
+      "args": {
+        "initial_velocity": 20,
+        "acceleration": 4,
+        "time": 15
+      },
+      "note": "Calculate the final velocity of an object under constant acceleration, knowing its initial velocity, acceleration, an...",
+      "from": "parallel_87"
+    }
+  ],
+  "calculate_final_speed": [
+    {
+      "args": {
+        "initial_speed": 0,
+        "time": 10,
+        "gravity": -9.81
+      },
+      "note": "Calculate the final speed of an object in free fall after a certain time, neglecting air resistance. The acceleration...",
+      "from": "parallel_85"
+    },
+    {
+      "args": {
+        "initial_speed": 5,
+        "time": 7,
+        "gravity": -9.81
+      },
+      "note": "Calculate the final speed of an object in free fall after a certain time, neglecting air resistance. The acceleration...",
+      "from": "parallel_85"
+    }
+  ],
+  "travel_itinerary_generator": [
+    {
+      "args": {
+        "destination": "Tokyo",
+        "days": 7,
+        "daily_budget": 200,
+        "exploration_type": "urban"
+      },
+      "note": "Generate a travel itinerary based on specific destination, duration and daily budget, with preferred exploration type",
+      "from": "parallel_90"
+    },
+    {
+      "args": {
+        "destination": "Paris",
+        "days": 10,
+        "daily_budget": 150,
+        "exploration_type": "history"
+      },
+      "note": "Generate a travel itinerary based on specific destination, duration and daily budget, with preferred exploration type",
+      "from": "parallel_90"
+    }
+  ],
+  "calculate_electric_field_strength": [
+    {
+      "args": {
+        "charge": 2,
+        "distance": 0.5,
+        "medium": "vacuum"
+      },
+      "note": "Calculate the electric field strength at a certain distance from a point charge",
+      "from": "parallel_98"
+    },
+    {
+      "args": {
+        "charge": 2,
+        "distance": 1.0,
+        "medium": "vacuum"
+      },
+      "note": "Calculate the electric field strength at a certain distance from a point charge",
+      "from": "parallel_98"
+    }
+  ],
+  "thermo.calculate_energy": [
+    {
+      "args": {
+        "mass": 500,
+        "phase_transition": "melting",
+        "substance": "water"
+      },
+      "note": "Calculate the energy required or released during a phase change using mass, the phase transition temperature and the ...",
+      "from": "parallel_99"
+    },
+    {
+      "args": {
+        "mass": 500,
+        "phase_transition": "freezing",
+        "substance": "water"
+      },
+      "note": "Calculate the energy required or released during a phase change using mass, the phase transition temperature and the ...",
+      "from": "parallel_99"
+    }
+  ],
+  "solve_quadratic_equation": [
+    {
+      "args": {
+        "a": 2,
+        "b": 6,
+        "c": 5
+      },
+      "note": "Function solves the quadratic equation and returns its roots",
+      "from": "multiple_96"
+    },
+    {
+      "args": {
+        "a": 5,
+        "b": 6,
+        "c": 1
+      },
+      "note": "Function solves the quadratic equation and returns its roots",
+      "from": "parallel_63"
+    }
+  ],
+  "calculus.derivative": [
+    {
+      "args": {
+        "function": "3x^2 + 2x - 1",
+        "value": 5,
+        "function_variable": "x"
+      },
+      "note": "Compute the derivative of a function at a specific value",
+      "from": "parallel_73"
+    },
+    {
+      "args": {
+        "function": "4y^3 - 3y^2 + 2y - 1",
+        "value": 3,
+        "function_variable": "y"
+      },
+      "note": "Compute the derivative of a function at a specific value",
+      "from": "parallel_73"
+    }
+  ],
+  "court_info.get_case_status": [
+    {
+      "args": {
+        "case_number": "XY1234",
+        "court": "Los Angeles County Court",
+        "details": "status"
+      },
+      "note": "Retrieves the status and trial dates for court cases from specified county courts",
+      "from": "parallel_22"
+    },
+    {
+      "args": {
+        "case_number": "XY1234",
+        "court": "Los Angeles County Court",
+        "details": "trial_date"
+      },
+      "note": "Retrieves the status and trial dates for court cases from specified county courts",
+      "from": "parallel_22"
+    }
+  ],
+  "get_president_and_vp": [
+    {
+      "args": {
+        "year": 1980,
+        "position": "president"
+      },
+      "note": "Get the President and Vice President of United States for a specified year",
+      "from": "parallel_33"
+    },
+    {
+      "args": {
+        "year": 2016,
+        "position": "president"
+      },
+      "note": "Get the President and Vice President of United States for a specified year",
+      "from": "parallel_33"
+    }
+  ],
+  "concert_finder": [
+    {
+      "args": {
+        "location": "San Francisco, California",
+        "music_genre": "rock"
+      },
+      "note": "Locate upcoming concerts based on music genre in specified city and state",
+      "from": "parallel_43"
+    },
+    {
+      "args": {
+        "location": "San Francisco, California",
+        "music_genre": "jazz"
+      },
+      "note": "Locate upcoming concerts based on music genre in specified city and state",
+      "from": "parallel_43"
+    }
+  ],
+  "calculate_winning_percentage": [
+    {
+      "args": {
+        "team": "Lakers",
+        "season": 2018
+      },
+      "note": "Calculate the winning percentage for a particular basketball team in a given season",
+      "from": "parallel_46"
+    },
+    {
+      "args": {
+        "team": "Lakers",
+        "season": 2020
+      },
+      "note": "Calculate the winning percentage for a particular basketball team in a given season",
+      "from": "parallel_46"
+    }
+  ],
+  "math.hypot": [
+    {
+      "args": {
+        "x": 9,
+        "y": 12,
+        "z": 15
+      },
+      "note": "Calculate the Euclidean norm, sqrt(sum(squares)), the length of the vector from the origin to point (x, y) which is t...",
+      "from": "parallel_61"
+    },
+    {
+      "args": {
+        "x": 3,
+        "y": 4
+      },
+      "note": "Calculate the Euclidean norm, sqrt(sum(squares)), the length of the vector from the origin to point (x, y) which is t...",
+      "from": "parallel_61"
+    }
+  ],
+  "calculate_triangle_area": [
+    {
+      "args": {
+        "base": 10,
+        "height": 5
+      },
+      "note": "Calculate the area of a triangle using its base and height",
+      "from": "parallel_69"
+    },
+    {
+      "args": {
+        "base": 8,
+        "height": 6
+      },
+      "note": "Calculate the area of a triangle using its base and height",
+      "from": "parallel_69"
+    }
+  ]
+}

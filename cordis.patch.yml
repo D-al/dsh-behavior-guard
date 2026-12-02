@@ -13,7 +13,7 @@
         enabled: true
         # 2026-12-02 工具整合 A′（切换前确认 bundle 已移除 dsh-smart-tools）
         smartToolsIntegrationEnabled: true
-        dynamicToolPoolEnabled: true   # 2026-12-01 会话级工具面裁剪（失败回滚：改 false）
+        dynamicToolPoolEnabled: false  # 2026-12-02 关闭：pre-step restriction 晚于 tools.resolve，导致跨step unknown tool
         auditEverySteps: 8
         noProgressSteps: 6
         auditTimeoutMs: 90000

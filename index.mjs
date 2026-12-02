@@ -46,6 +46,10 @@ import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool
 import { makeSmartEditTool as _makeSmartEditTool } from './tools/smart_edit_tool.mjs'
 import { makeSmartWriteTool as _makeSmartWriteTool } from './tools/smart_write_tool.mjs'
 import { makeSmartGlobTool as _makeSmartGlobTool, makeSmartGrepTool as _makeSmartGrepTool } from './tools/smart_search_tool.mjs'
+// 2026-12-02 M5：工具风险分级（dsh 不支持 annotations → harness 侧静态表）
+import { evaluate as _evaluateToolRisk } from './tools/tool_risk_policy.mjs'
+// 2026-12-02 M8：跨工具同目标重复探测（换工具名绕过 D1）
+import { detectCrossToolProbe as _detectCrossToolProbe } from './tools/cross_tool_probe.mjs'
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
 import { resolvePath as _resolvePath, formatDenyReason as _formatPathDeny } from './tools/path_resolver.mjs'
@@ -396,6 +400,11 @@ const DEFAULTS = {
   // 2026-12-02 工具整合 A′：harness 内注册全套 smart_* + 卸载原生（默认关，切换验证后再开）
   // 打开前必须先从 profile bundle 移除 dsh-smart-tools，否则双重注册抛错。
   smartToolsIntegrationEnabled: false,
+  // 2026-12-02 M5：风险分级（off=不拦 / audit=只记trace / gate=危险操作需确认）
+  toolRiskMode: 'off',
+  toolRiskMaxConfirmPerSession: 3,
+  // 2026-12-02 M8：跨工具同目标探测（默认开，纯确定性零成本）
+  crossToolProbeEnabled: true,
   // 2026-12-01 参数外包 L2：路径引用解析 + old_string 定位器（默认开）
   argOffloadEnabled: false,
   argOffloadMaxDenyPerSession: 5,
@@ -681,12 +690,19 @@ const PLANNER_RUBRIC = loadRubric('planner_v1.json', {
 // 1) Python 顶层 import 可解析性（find_spec 不执行模块，安全）
 // 2) 占位符扫描（TODO/FIXME/pass/... 等未实现痕迹）
 // 3) 空文件 / 极短文件
-function checkArtifactDeep(filePath) {
+function checkArtifactDeep(filePath, { requireArtifact = false } = {}) {
   const issues = []
   if (!filePath) return issues
+  // 2026-12-02 M6：lastProduct 来自工具参数，常为相对路径；同文件 :845/:893 已做此解析，
+  // 但 deepCheck 传入原始路径 → 相对路径产物会被误判不存在。统一在函数内解析，所有调用方受益。
+  const p = path.isAbsolute(String(filePath)) ? String(filePath) : path.join(WORKSPACE_ROOT_FOR_CHECK, String(filePath))
   try {
-    const st = statSync(filePath, { throwIfNoEntry: false })
-    if (!st) return issues
+    const st = statSync(p, { throwIfNoEntry: false })
+    if (!st || !st.isFile()) {
+      // M6：仅在「任务要求产物」时拦截——纯文本交付不误伤（调研：Anthropic evals / OpenHands finish_critic）
+      if (requireArtifact) issues.push('产物不可定位：声称交付的文件不存在（' + String(filePath).slice(0, 80) + '）')
+      return issues
+    }
     if (st.size < 10) {
       issues.push('文件几乎为空（' + st.size + ' 字节）')
       return issues
@@ -694,13 +710,13 @@ function checkArtifactDeep(filePath) {
     // 编码检查（BOM / 非 UTF-8 字节序列）
     try {
       const head = Buffer.alloc(3)
-      const fd = openSync(filePath, 'r')
+      const fd = openSync(p, 'r')
       try { readSync(fd, head, 0, 3, 0) } finally { closeSync(fd) }
       if (head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) issues.push('文件带 UTF-8 BOM（部分工具解析异常）')
-      const raw = readFileSync(filePath)
+      const raw = readFileSync(p)
       if (raw.toString('utf8').includes('\ufffd')) issues.push('文件含非法 UTF-8 序列（可能是 GBK 编码）')
     } catch { /* ignore */ }
-    const lower = String(filePath).toLowerCase()
+    const lower = String(p).toLowerCase()
     if (lower.endsWith('.py')) {
       try {
         const script = `import ast, json, importlib.util, sys
@@ -715,18 +731,18 @@ for node in tree.body:
         mods.add(node.module.split('.')[0])
 missing = [m for m in sorted(mods) if importlib.util.find_spec(m) is None]
 print(json.dumps(missing))`
-        const out = execFileSync('D:/Python/python.exe', ['-c', script, filePath], { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+        const out = execFileSync('D:/Python/python.exe', ['-c', script, p], { timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
         const missing = JSON.parse(String(out).trim() || '[]')
         if (missing.length) issues.push('顶层 import 不可用: ' + missing.join(', '))
       } catch { /* 语法错误已由 verify-on-edit 报过，跳过 */ }
-      const src = readFileSync(filePath, 'utf8')
+      const src = readFileSync(p, 'utf8')
       const ph = src.match(/^\s*(TODO|FIXME|XXX)\b.*$/gm) || []
       const passOnly = src.match(/^\s*pass\s*$/gm) || []
       if (ph.length) issues.push('占位标记 ' + ph.length + ' 处（TODO/FIXME）')
       if (passOnly.length) issues.push('空实现 pass ' + passOnly.length + ' 处')
     }
     if (lower.endsWith('.md')) {
-      const src = readFileSync(filePath, 'utf8')
+      const src = readFileSync(p, 'utf8')
       const ph = src.match(/(TODO|FIXME|待补充|待填写|占位)/g) || []
       if (ph.length) issues.push('文档占位标记 ' + ph.length + ' 处')
       const heads = (src.match(/^#{1,6} /gm) || []).length
@@ -758,7 +774,7 @@ print(json.dumps(missing))`
     }
     if (lower.endsWith('.sh')) {
       try {
-        execFileSync('bash', ['-n', filePath], { timeout: 5000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] })
+        execFileSync('bash', ['-n', p], { timeout: 5000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] })
       } catch (e) {
         issues.push('shell 语法错误: ' + String(e?.stderr || e?.message || '').replace(/\s+/g, ' ').slice(0, 120))
       }
@@ -1559,6 +1575,29 @@ export function apply(ctx, config) {
     ctx.on('tools/pre-execute', async (exec, next) => {
       const st0 = String(exec?.agent?.session?.id || '').replace(/^session-/, '')
       const s0 = states.get(String(exec?.agent?.session?.id || '')) || {}
+      // ── 2026-12-02 M5：工具风险分级（readOnly 放行 / dangerous gate）──
+      if (cfg.toolRiskMode && cfg.toolRiskMode !== 'off') {
+        s0._riskConfirmed ||= new Set()
+        s0._riskConfirmCount ||= 0
+        const rv = _evaluateToolRisk(exec?.name, {
+          mode: cfg.toolRiskMode,
+          confirmed: s0._riskConfirmed,
+          sessionCount: s0._riskConfirmCount,
+          maxPerSession: cfg.toolRiskMaxConfirmPerSession,
+        })
+        if (rv.audit) {
+          trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'tool_risk_audit',
+            tool: exec?.name, risk: rv.risk, mode: cfg.toolRiskMode })
+        }
+        if (!rv.allow) {
+          if (rv.action === 'budget-exceeded') {
+            s0._riskConfirmCount += 1 // 每次拒绝也计入，防反复试探
+          }
+          trace({ ts: new Date().toISOString(), sid: st0.slice(0, 8), kind: 'tool_risk_denied',
+            tool: exec?.name, risk: rv.risk, action: rv.action, step: s0.step })
+          return { kind: 'deny', reason: rv.reason }
+        }
+      }
       // ── 2026-12-01 参数外包 L2：路径引用解析 + old_string 定位器 ──
       // 设计：35B 不再手打精确字面量。路径错 → basename+热点目录锚定；
       // edit 带 locator → 从真实文件取 old_string 原文。绝不发明路径/内容。
@@ -2684,6 +2723,22 @@ export function apply(ctx, config) {
             info(`audit-loop: D2 同参数双重失败命中 (${c.name})`)
           }
         }
+        // ── 2026-12-02 M8：跨工具同目标重复探测（换工具名绕过 D1 的缺口）──
+        if (cfg.crossToolProbeEnabled !== false && !s.pendingInject && !s.pendingCorrector) {
+          try {
+            const xp = _detectCrossToolProbe(s.trail)
+            if (xp && !s.crossToolProbeFired) {
+              s.crossToolProbeFired = true
+              trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'cross_tool_probe',
+                target: xp.target, tools: xp.tools, calls: xp.calls, step: s.step })
+              s.pendingInject = `[harness 强制停止] 检测到对 ${xp.target} 用 ${xp.tools.join('→')} 反复探测 ${xp.calls} 次均无结果。换工具不等于换进展。立即结束本轮，说明卡点并给出已确认事实——不要再探测。`
+              if (!s.safetyFlags) s.safetyFlags = {}
+              s.forceStop = true
+              s.safetyFlags.forceStop = true
+              info(`audit-loop: M8 跨工具同目标探测命中 (${xp.target}, ${xp.tools.join('/')})`)
+            }
+          } catch { /* M8 检测失败不阻断主流程 */ }
+        }
         return
       }
     } catch (error) { warn(`audit-loop: event 处理失败 ${String(error)}`) }
@@ -3433,7 +3488,9 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
       if (cfg.deepCheckEnabled && taskProfile(state).needsDeepReview && state.presentCalled === true && state.deepChecked !== true) {
         state.deepChecked = true
         try {
-          const deepIssues = checkArtifactDeep(state.lastProduct)
+          const deepIssues = checkArtifactDeep(state.lastProduct, {
+            requireArtifact: taskProfile(state).kind === 'artifact' && state.presentCalled === true,
+          })
           // 双副本 sha 检查已移到 verify-on-edit（每次写后），不再放这里——
           // 原位置受 deepChecked 每会话一次限制，会和 [VERIFY] 检查抢名额（2026-11-26 攻防演练修复）。
           // 交付物清单对照：todo 里未完成的 [VERIFY] 项（声明了验收却没做）

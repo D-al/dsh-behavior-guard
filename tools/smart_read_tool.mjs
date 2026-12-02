@@ -67,13 +67,14 @@ export function makeSmartReadTool(opts = {}) {
   const maxChars = opts.maxChars ?? 20000
   return {
     name: 'smart_read',
-    description: 'Read a UTF-8 text file. Accepts exact paths or just a filename — the tool resolves unique filenames automatically. Use offset/limit for a line range.',
+    description: 'Read a UTF-8 text file. Accepts exact paths or just a filename — the tool resolves unique filenames automatically. Use offset/limit for a line range. Default detail=concise (long lines truncated); use detail=full for complete lines.',
     parameters: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'File path or unique filename.' },
         offset: { type: 'number', description: '1-based first line. Defaults to 1.' },
         limit: { type: 'number', description: 'Max lines to return.' },
+        detail: { type: 'string', enum: ['concise', 'full'], description: 'concise (default): truncate lines over maxLineChars; full: complete lines. Use full only when exact text needed.' },
       },
       required: ['file_path'],
     },
@@ -85,6 +86,7 @@ export function makeSmartReadTool(opts = {}) {
           anchored: { type: 'boolean' },
           content: { type: 'string' },
           totalLines: { type: 'number' },
+          truncatedLines: { type: 'number' },
         },
         required: ['path', 'content'],
       },
@@ -112,14 +114,26 @@ export function makeSmartReadTool(opts = {}) {
       const off = Math.max(1, Number(args.offset) || 1)
       const lim = Math.max(1, Number(args.limit) || 2000)
       const slice = lines.slice(off - 1, off - 1 + lim)
+      // 2026-12-02 M3：concise 默认截断超长行（防上下文膨胀），full 保留完整原文
+      const concise = String(args.detail || 'concise') !== 'full'
+      const maxLine = opts.maxLineChars ?? 500
+      const truncatedLines = slice.reduce((n, l) => n + (l.length > maxLine ? 1 : 0), 0)
+      const rendered = slice.map((l, i) => {
+        const text = concise && l.length > maxLine
+          ? l.slice(0, maxLine) + '…[' + (l.length - maxLine) + ' chars truncated]'
+          : l
+        return (off + i) + ': ' + text
+      }).join('\n')
       opts.trace?.({ ts: new Date().toISOString(), kind: 'smart_read',
-        from: fp.slice(0, 60), to: r.path, anchored: !!r.anchored })
+        from: fp.slice(0, 60), to: r.path, anchored: !!r.anchored,
+        detail: concise ? 'concise' : 'full', truncatedLines })
       return {
         path: r.path,
         anchored: !!r.anchored,
         totalLines: lines.length,
-        content: slice.map((l, i) => (off + i) + ': ' + l).join('\n')
+        content: rendered
           + (lines.length > off - 1 + slice.length ? '\n…[truncated]' : ''),
+        ...(truncatedLines ? { truncatedLines } : {}),
       }
     },
   }

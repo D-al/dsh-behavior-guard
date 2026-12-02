@@ -43,7 +43,7 @@ export function makeSmartEditTool(opts = {}) {
         end_line: { type: 'number', description: 'Last line to replace, inclusive. Defaults to start_line.' },
         symbol: { type: 'string', description: 'Function/variable name to locate (alternative to line number).' },
         prefix: { type: 'string', description: 'First-line prefix to locate (alternative to line number).' },
-        old_string: { type: 'string', description: 'Fallback: exact old text, if you must supply it.' },
+        old_string: { type: 'string', description: 'DISCOURAGED — only for short unique strings (<200 chars). For long/quoted/multiline text, use start_line instead: the tool reads exact text from the real file for you.' },
         new_string: { type: 'string', description: 'Replacement text.' },
       },
       required: ['file_path', 'new_string'],
@@ -89,7 +89,15 @@ export function makeSmartEditTool(opts = {}) {
       let oldStr
       let kind
       if (locator.__exact !== undefined) {
-        // 兼容：模型坚持给原文——精确匹配，多解/无解都拒绝（绝不模糊猜）
+        // 2026-12-02 M2 意图结构化：历史 11/21 失败是长文本复述失真（>200字符）。
+        // 超长 old_string 直接拒绝，强制模型改用 start_line 定位器（工具侧取原文）。
+        if (locator.__exact.length > 200) {
+          return { path: r.path, ok: false, locatorKind: 'old_string-too-long',
+            message: 'Error: old_string 超过 200 字符——逐字复述长文本是已知失败主因（14.5%）。'
+              + '请改用 start_line：先用 smart_read 看行号，再用 start_line/end_line 定位，'
+              + '工具会从真实文件自动取原文，你不需要复述。' }
+        }
+        // 兼容：短原文精确匹配，多解/无解都拒绝（绝不模糊猜）
         oldStr = locator.__exact
         const hits = content.split(oldStr).length - 1
         if (hits === 0) return { path: r.path, ok: false, locatorKind: 'old_string',
