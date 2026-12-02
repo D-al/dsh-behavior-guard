@@ -1233,3 +1233,44 @@ contextServices:
 ### 结论
 服务生命周期问题彻底解决：**不再需要 restart_services.ps1 / 计划任务 / Start-Process**，
 插件 apply 自动拉起、dispose/强杀自动清理，路径可移植。
+
+
+## §24 异族验证器：可行性盘点 + 阶段2校准首例（2026-12-03）
+
+### "异族验证器"的两个含义（先厘清，别混）
+| 方案 | 定义 | 前置条件 | 现状 |
+|---|---|---|---|
+| A. Self-Harness v2 异族 reviewer | 用 WorkBuddy（异族强 Agent，不同权重/训练）审 harness 补丁，只判定不写码 | 阶段1已完成；需真实候选校准 | **本次完成首例校准** |
+| B. Gap 文档 P3 跨族 verifier | 下载非 Qwen 系小模型做 Critic/审计 | 本机全 Qwen 系（35B/Qwen3-0.6B/TinyToolRouter/Embedding）；需下异族模型 | 未做，基础设施今晚已就绪 |
+
+### 方案 A：阶段2校准首例（本次落地）
+**审 candidate-1.json**（11-19 的旧候选，proposer 是 35B）：
+- `surface_check.allowed=true` → 白名单一致 ✅
+- `rationale` 说对应 tool_failure(support=213)，但 patch 内容是"自动切换至预定义替代方案B"——**本机不存在"方案B"机制，编造的策略**，把症状当根因 ❌
+- `patch` 是双重转义 JSON 字符串、无文件路径/行号 → 无法验证破坏面；`gate.decision='no-op'`, reason='evaluation not run' → **确定性 gate 从未跑过** ❌
+
+**判定：REJECT**，结构化记录落 `D:/Brain/workspace/bench/_self_harness_candidates/review-candidate-1.json`，逐条对应三判据（白名单/根因/安全边界）。
+
+**意义**：阶段2验收标准是"reviewer 能正确 reject 一个'统计通过但改错根因'的候选"——本例是"统计未跑+改错根因"的更严格负例，异族 reviewer 成功拦截。证明方案 A **现在就能做、零成本**（reviewer 就是 WorkBuddy，无需下载模型、无需改代码）。
+
+### 方案 B：跨族 verifier 的现状与可行性
+**硬约束**（gap 文档 + 源码实证）：
+- `index.mjs:3028` `callLLMOnce` 硬编码 `model: cfg.model` → Critic(3303)/审计(3126)/Planner(3178)/verify_agent.py 全是同一个 35B，只是换温度 = 自证偏差
+- 改动面很小：`callLLM`/`callLLMOnce` 已接受 `sampling` 对象，加 `role: 'critic'|'audit'` 路由到不同 endpoint/model 即可
+- 今晚插件化提供了**同构模板**：`tools/context_services.mjs` 的 `ctx.effect` + `probePort` + `taskkill /T /F` + CPU-only llama-server，起异族 chat 模型只需去掉 `--embedding --pooling` 参数，生命周期代码可直接复用
+- 本机模型清单核实：全是 Qwen 系 —— 要做真的跨族，**必须先下载非 Qwen 小模型**
+
+**论文边界**：跨族 verifier 优于自验，但弱模型 judge 是负资产（Apple 9 judge≈2票、JudgeBench GPT-4o 仅50.9%、DISC nano judge 陷阱）→ 只适合判据窄场景（格式/schema/一致性），不能替代开放推理。
+
+**结论**：方案 B 技术上可行、工程量因今晚插件化大幅下降，但需下载异族模型 + 写 verifier 路由；属于"可做但要选型"，不是即插即用。
+
+### 落地：tools/heterogeneous_reviewer.py（本次新增）
+阶段2缺的 reviewer 模块已补上，遵循"确定性可外包、语义留外部"：
+- **确定性预检层**（零 LLM）：gate 是否真跑 / surface 白名单 / patch 格式可验证性 / 安全面关键词 / 编造机制正则。任一不过 → `auto-reject`，异族 Agent 无需介入
+- **语义层留外部**：确定性过检的候选输出 `needs-agent-review`，交异族 Agent（WorkBuddy）按三判据判定，reviewer 不产生 patch、不部署
+- 12 单测（负例 candidate-1 拒绝且理由三项吻合 / 正例放行 / 安全面拒绝 / 白名单外拒绝）；candidate-1 实测 auto-reject 理由：patch 不可验证 + 编造方案B + gate 未跑
+- 人工异族审查记录：`_self_harness_candidates/review-candidate-1.json`（逐条对应三判据）
+
+### 推荐顺序
+1. **方案 A 立即做**：reviewer 已就位（WorkBuddy）+ 确定性预检模块已落地 + 阶段2校准首例通过；下一步用 2-3 个真实候选验证误判率
+2. **方案 B 小步验证**：先下载一个异族小模型，只在"判据窄"的一个场景（如 Critic 格式审查）做 A/B，不全面铺开
