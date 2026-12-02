@@ -13,14 +13,16 @@ console.log('=== buildFrame 读单一真相源 ===')
 ok(idx.includes('verified: vsIsVerified(st.verificationState)'), 'verified 读枚举（不再 OR 散落 flag）')
 ok(!idx.includes('verified: !!(st.verifyRan || st.verifiedThisTurn'), '旧的 OR 判据已移除')
 
-console.log('=== 置位点同步升级 ===')
-const count = (idx.match(/vsUpgrade\([^)]*VERIFY_STATE\./g) || []).length
-ok(count >= 5, `vsUpgrade 调用 ${count} 处（≥5）`)
-ok(idx.includes('state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.INDEPENDENT)'), '独立验收 → INDEPENDENT')
-ok(idx.includes('state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.READBACK)'), '状态回读 → READBACK')
+console.log('=== 置位点同步升级（2026-12-02 收口后） ===')
+// 原来检查裸 vsUpgrade 字符串；现已收口到 _applyVS + VE 事件，改断言新接线
+const count = (idx.match(/_applyVS\([^)]*_VE\./g) || []).length
+ok(count >= 6, `_applyVS 事件入口 ${count} 处（≥6）`)
+ok(!/vsUpgrade\([^)]*VERIFY_STATE\./.test(idx), '裸 vsUpgrade 调用已清零（全走收口函数）')
+ok(idx.includes('_applyVS(state, _VE.PASS'), '独立验收 → INDEPENDENT（走 VE.PASS）')
+ok(idx.includes('_applyVS(state, _VE.RB'), '状态回读 → READBACK（走 VE.RB）')
 
 console.log('=== 产物 hash 替代 converged ===')
-ok(idx.includes('state.verificationState = vsResetOnChange(state.verificationState'), 'hash 变化回退验证状态')
+ok(idx.includes('_applyVS(state, _VE.HASH'), 'hash 变化回退验证状态（走 VE.HASH）')
 ok(idx.includes("kind: 'verification_state_reset'"), '回退有 trace')
 ok(!idx.includes('s.fepVerified = cycle.converged'), 'FEP converged 不再写验证状态')
 ok(idx.includes('s.fepLastProductHash = createHash'), 'FEP 改记产物 hash')

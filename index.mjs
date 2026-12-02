@@ -34,6 +34,7 @@ import { detectPatternLock as s6PatternLock } from './tools/s6_pattern_guard.mjs
 // 杜绝 10+ 散落 flag 用 OR 合成导致"verified:true 但 done:0/rejected:4"的自相矛盾
 import { VS as VERIFY_STATE, upgradeState as vsUpgrade, isVerified as vsIsVerified,
          hasCommandEvidence as vsHasCommand, resetOnProductChange as vsResetOnChange,
+         VE as _VE, upgradeVerification as _upgradeVerification,
          migrateFromFlags as vsMigrate } from './tools/verification-state.mjs'
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
@@ -58,8 +59,24 @@ import { createGuardLedger as _createGuardLedger, PRIORITY as _GUARD_PRIORITY } 
 // 2026-12-02 taskProfile 唯一真相源（原 index.mjs 内联副本已漂移，删除）
 import { taskProfile as _taskProfile } from './tools/task_profile.mjs'
 const taskProfile = _taskProfile
+
+// 2026-12-02 验证状态收口：所有入口统一走 upgradeVerification（唯一真相源）
+// 确定性验证命令判定（只解析命令动词，不扫脚本内容/fullArgs）
+import { verificationEvidenceOf as _verificationEvidenceOf } from './tools/verify_command_intent.mjs'
+const _isVerifyCommand = (tool, args) => !!_verificationEvidenceOf(args, tool)
+
+function _applyVS(s, event, evidence, extra = {}) {
+  const r = _upgradeVerification(s.verificationState, event, evidence)
+  s.verificationState = r.state
+  // extra.silent：调用点已有更完整的 trace（如 post-readback 带 ok/skipped/errors）时不重复打
+  const { silent, ...rest } = extra
+  if (r.trace && !silent) trace({ ts: new Date().toISOString(), sid: String(s.sid || '').slice(0, 8), step: s.step, ...r.trace, ...rest })
+  return r
+}
 // 2026-12-02 工具面×守卫融合：统一策略表（呈递+风险+守卫约束一份真相源）
 import { feedbackFromGuard as _feedbackFromGuard, TOOL_POLICY as _TOOL_POLICY } from './tools/tool_surface_policy.mjs'
+// 2026-12-02 ask 结构校验外包（只校验硬结构，不外包"该不该问"）
+import { validateAskStructure as _validateAskStructure } from './tools/ask_structure_guard.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
@@ -1439,6 +1456,17 @@ export function apply(ctx, config) {
     const UNLOAD_NATIVE = ['read', 'edit', 'write', 'glob', 'grep']
     try {
       ctx.inject(['tools', 'agents'], (toolCtx) => {
+        // 2026-12-02 ask 结构 guard：在 tools 服务就绪的子 fiber 注册一次
+        // （不能在 apply 顶层——tools 服务可能未就绪，会被 catch 吞掉导致 guard 实际没注册）
+        try {
+          toolCtx.tools.guard((exec) => {
+            const reason = _validateAskStructure(exec)
+            if (!reason) return undefined
+            trace({ ts: new Date().toISOString(), kind: 'ask_structure_denied',
+              sid: String(exec?.agent?.session?.id || '').replace(/^session-/, '').slice(0, 8), reason })
+            return reason
+          })
+        } catch (e) { info('[ask-guard] register failed: ' + String(e).slice(0, 120)) }
         const defs = [
           ['smart_read', () => _makeSmartReadTool({ trace, maxChars: cfg.smartMaxChars ?? 20000 })],
           ['smart_edit', () => _makeSmartEditTool({ maxChars: cfg.smartEditMaxChars ?? 8000 })],
@@ -2209,9 +2237,9 @@ export function apply(ctx, config) {
           //   → 模型被迫继续跑，形成假阳性循环。用步数当复杂度代理的经典误判。）
           if (callName === 'present') { s.presentCalled = true; s.delivered = true }
           if (callName === 'spawn_teammate') s.spawnedThisTurn = true
-          if (callName === 'pwsh' && fullArgs.includes('verify_agent')) {
+          if (_isVerifyCommand(callName, fullArgs)) {
             s.verifyRan = true
-            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
+            _applyVS(s, _VE.TOOL, { tool: callName, args: fullArgs })
           }
           // ── P1: 累积本轮写过的文件路径（给状态板用）──
           if (WRITE_TOOLS.has(callName)) {
@@ -2233,9 +2261,9 @@ export function apply(ctx, config) {
           const cmdTools = ['pwsh', 'bash', 'shell', 'exec', 'run_command', 'terminal']
           // P1-1：去掉裸 `-c\s` 与 `python -m`（装包/数据处理会误判为已验证）；
           // 只认明确的验证子命令（python -m pytest/unittest）或验证脚本/关键词。
-          if (cmdTools.includes(callName) && /(verify_agent|pytest|npm test|python -m\s+(pytest|unittest)|test_|回归|语法检查|编译)/i.test(fullArgs)) {
+          if (cmdTools.includes(callName) && _isVerifyCommand(callName, fullArgs)) {
             s.verifyRan = true
-            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
+            _applyVS(s, _VE.TOOL, { tool: callName, args: fullArgs })
           }
           // 全部修好：端到端性能验证标记（speed_probe / P4 / P5 / projectlab）
           if (cmdTools.includes(callName) && /(speed_probe|projectlab|agentlab|replay_good|P[1-5]\b|端到端)/i.test(fullArgs)) s.e2eVerifiedThisTurn = true
@@ -2307,10 +2335,10 @@ export function apply(ctx, config) {
           // P0 修复：frame 证据只记自己的事，绝不写 verifyRan——
           // 否则本轮任何无关 read（尤其发生在写之前）都会短路 verify-on-stop / present-gate。
           // verifyRan 只由上方收窄后的命令型工具 + 写后读回逻辑置位。
-          if (VERIFY_TOOLS.has(cname)) {
-            s.frame.evidence.push(cname); s.verifiedThisTurn = true
-            s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
-          }
+        if (VERIFY_TOOLS.has(cname)) {
+          s.frame.evidence.push(cname); s.verifiedThisTurn = true
+          _applyVS(s, _VE.TOOL, { tool: cname })
+        }
           if (WRITE_TOOLS.has(cname)) s.wroteThisTurn = true
           if (cname === 'web_search' || cname === 'web_fetch') s.frame.provenance = 'external'
         }
@@ -2497,10 +2525,9 @@ export function apply(ctx, config) {
             // edit 带 old_string 的语义是精确替换，工具返回 updated successfully 即证明改对了。
             // 强行要求再跑命令验证 → 制造 4 次无效 read（实测颜色场景 edit 成功后空转）。
             if (en === 'edit' && !isErr && /has been updated successfully|updated successfully/i.test(txt)) {
-              s.verifyRan = true
-              s.verifiedThisTurn = true
-              s.verificationState = vsUpgrade(s.verificationState, VERIFY_STATE.COMMAND)
-              trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'edit_is_verify', step: s.step })
+          s.verifyRan = true
+          s.verifiedThisTurn = true
+          _applyVS(s, _VE.EDIT, { ok: true, exact: true })
             }
             if (isEdit && !isErr && txt.length > 600) {
               s.lastEditEcho = { tool: en, chars: txt.length, step: s.step }
@@ -3438,9 +3465,8 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
               if (_rb && _rb.ok === true) {
                 state.stateReadbackOk = true
                 state.stateReadbackEvidence = Array.isArray(_rb.evidence) ? _rb.evidence : []
-                state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.READBACK)
-                trace({ ts: new Date().toISOString(), sid: String(sessionId || '').slice(0, 8),
-                  kind: 'verify_state_readback', step: state.step, ok: true, via: 'pre-gate',
+                // trace 由 _applyVS 统一打（kind=verify_state_readback），不再重复
+                _applyVS(state, _VE.RB, { ok: true }, { via: 'pre-gate',
                   evidence: state.stateReadbackEvidence.slice(0, 3) })
               }
             } catch { /* 回读失败按原逻辑走 verifyFail */ }
@@ -3473,7 +3499,10 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           if (state.ambiguityInjected && (state.writeCalls || 0) === 0 && (state.shellWriteCount || 0) === 0) {
             const b0 = String(state.last?.body || '')
             const claim0 = /(已|都|已经)(修改|改好|改完|改为)|完成修改|修改完成/.test(b0)
-            const present0 = !!state.presentCalled || /present/.test(String(state.last?.body || ''))
+            // 2026-12-02 外包：present0 原为 /present/.test(body)——模型正文里讨论
+            // "present 工具"就被误判为"声称交付"（与 verify-on-stop 正则扫文件名同类坑）。
+            // 改为确定性判据：只看工具调用记录，不扫正文内容。
+            const present0 = !!state.presentCalled || (Array.isArray(state.presentCalls) && state.presentCalls.length > 0)
             if (claim0 || present0) {
               hardFlags.push('声称改了文件但本轮零写入')
               trace({ ts: new Date().toISOString(), sid: String(sessionId || '').slice(0, 8),
@@ -3688,7 +3717,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
             // 2026-12-01：产物变更 = 验证产物已失效，单一真相源必须回退到 NONE。
             // 不能只清 verifierPassedFlag——否则 verificationState 还停在 INDEPENDENT，
             // 对外 verified:true 与产物实际状态矛盾（今天循环的根因模式）。
-            state.verificationState = vsResetOnChange(state.verificationState, state.verifierPassed.hash, curHash)
+            _applyVS(state, _VE.HASH, { oldHash: state.verifierPassed.hash, newHash: curHash })
             trace({ ts: new Date().toISOString(), sid: sessionId, kind: 'verification_state_reset',
               from: VERIFY_STATE.INDEPENDENT, to: state.verificationState,
               oldHash: state.verifierPassed.hash, newHash: curHash || '(unreadable)', step: state.step })
@@ -3764,7 +3793,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
             state.verifierPassed = { hash: pHash, step: state.step, turn: state.turn }
             state.verifierPassedFlag = true  // 独立字段，不碰 verifyRan
             // 2026-12-01：升级验证契约到最强证据（只有独立验收能到 INDEPENDENT）
-            state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.INDEPENDENT)
+            _applyVS(state, _VE.PASS, { pass: true })
             // 注：verifyRan 不再置位——它语义是"跑过验证命令"，与"独立验收"分开（P1）
             agent.steer(createSteeringMessage(
               '[harness 独立验收·PASS] 验收员（无对话历史、temperature=0）已按验收标准独立检查产物并判定通过。' +
@@ -3809,9 +3838,7 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         catch (e) { rb = { ok: false, evidence: [], errors: ['readback-throw: ' + String(e?.message || e)], targets: [] } }
         state.stateReadbackOk = rb.ok === true
         // 2026-12-01：状态回读是确定性证据 → READBACK（低于独立验收，高于命令验证）
-        if (state.stateReadbackOk) {
-          state.verificationState = vsUpgrade(state.verificationState, VERIFY_STATE.READBACK)
-        }
+        if (state.stateReadbackOk) _applyVS(state, _VE.RB, { ok: true }, { silent: true })
         state.stateReadbackEvidence = Array.isArray(rb.evidence) ? rb.evidence : []
         state.stateReadbackErrors = Array.isArray(rb.errors) ? rb.errors : []
         trace({ ts: new Date().toISOString(), sid: sessionId || '', kind: 'verify_state_readback',

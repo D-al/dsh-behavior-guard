@@ -783,3 +783,51 @@ SIEM 告警疲劳治理（TPR<5% 列为退休候选，top5 规则产 >60% 告警
 外包 Done 之后要回头查"是否只有一份实现、单测是否测的是生产代码"。
 否则会出现三份 taskProfile 漂移 + 单测全绿但测反了的情况。
 「还能外包什么」的答案是：**先收口已有的确定性判定，再考虑新增**。
+
+
+---
+
+## 16. 外包全量落地与实测（2026-12-02 23:50）
+
+### 16.1 做了什么（4 项外包）
+1. **present 判定去正文扫描**：`present0 = /present/.test(body)` → 改为只看工具调用记录
+   （`state.presentCalled`）——根治"正文讨论 present 工具就被误判为声称交付"。
+2. **verify 状态收口**：7 处散落 `vsUpgrade` → 统一 `upgradeVerification(state, VE, evidence)`
+   （`tools/verification-state.mjs`）。新增事件入口 VE.TOOL/EDIT/RB/PASS/HASH/TURN。
+   同时用 `tools/verify_command_intent.mjs` **只解析命令动词，不扫 fullArgs**——
+   根治"cat test_foo.py 因文件名含 test_ 被当成验证命令"的误判。
+3. **ask 结构校验外包**：`ctx.tools.guard(validateAskStructure)`，只校验硬结构
+   （label 非空/去重/≤4、multi_select 需 options），**不外包"该不该问"**。
+   关键：options 保持可选——18 次真实调用中 10 次是合法自由文本提问。
+4. **taskProfile 单一真相源**（§15 已完成，本轮验证无回归）。
+
+### 16.2 调研推翻的候选（没做，有数据支撑）
+- **todo_write 意图化：不做**。过滤 BFCL/栈溢出后 137 次调用 **0 工具错误、0 结构异常**；
+  原始 212 次中 65 次错误几乎全是栈溢出。意图化收益是"省 token"而非"修失败"，
+  却引入索引漂移风险 → 不值得。
+- **ask options 必填：错误外包**。10/18 是合法自由文本（"请提供 PAT/路径"），强制会打断合法调用。
+- **present 同名 shim：暂不做**。21 次调用仅 1 次错误且原生已拒绝（1..8 files）；
+  增量价值（size>0 / JSON 可解析）收益低，scoped 同名 shim 有兼容风险。
+- 明确不做：pre-execute 改 exec.arguments（dsh 架构禁止，deepFreeze）、
+  全局同名 register（duplicate throw）、"该不该问"/query 改写/图片理解/内容质量。
+
+### 16.3 实测
+- 单测：verify_command_intent 20 / verify_upgrade 11 / ask_structure_guard 11 /
+  verification-state 原有 23 / task_profile 10 / verification_wiring 17（更新后）全过
+- **运行版冒烟**（node 直接调生产模块）：真验证命令→COMMAND；假验证 `cat test_foo.py`→**NONE**
+  （旧正则会误升 COMMAND）；独立验收→INDEPENDENT；产物变化→NONE；
+  ask 自由文本放行、重复 label 拒绝
+- **端到端 dsh**：会话 ffd43c18 + b13f229b → 零栈溢出、零 UNKNOWN_TOOL、零 ask 误拦；
+  b13f229b 中 ask_user_question 调用 2 次均通过
+- 门禁：93 pass / 23 fail（基线 23 fail 不变；tool_failure_healer 是基线既有失败）
+
+### 16.4 我犯的错（写进教训）
+用 `Write` 创建 `tools/test_verify_wiring.mjs` 时**覆盖了同名的老测试**（接线验证），
+导致门禁从 92/23 变成 92/24。修正：`git show HEAD:...` 恢复老文件、
+我的新测试改名 `test_verify_upgrade.mjs`、并把老测试的 4 个字符串断言更新为收口后的新接线
+（`_applyVS` + VE 事件）。教训：**新建文件前先检查是否已存在**——尤其 tools/ 下已有 40+ 测试。
+
+### 16.5 结论
+今晚从"工具面与守卫结合"一路做到"外包全量落地"。真正的收获不是又写了多少代码，
+而是三次纠偏：① p95 不是决策依据（§13）② 外包前先查是否已有实现且冻结（§15）③ 调研用数据
+推翻了两个候选（todo/ask options）。**没做的比做的更重要**——避免了引入无收益的复杂度。
