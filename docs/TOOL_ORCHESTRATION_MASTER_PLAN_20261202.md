@@ -1,0 +1,220 @@
+# 工具编排与确定性外包：总体方案（2026-12-02）
+
+> 用户命题：「工具本身的改造如此成功，能不能通过意图映射、路由、编排、执行与治理充分发挥
+> 这一整套工具逻辑的优势上限，把确定性的东西完全外包？」
+> 第二命题：「想办法将工具这套东西整合进 harness 插件，因为它们是为同一个目标发挥作用的。」
+
+**一句话结论**：方向成立，且与本机 `STRATEGY.md` 的战略分工（模型只做「当下语义判断」，
+harness 承载「状态/治理/编排/验证」）完全同源。但**真正的外包瓶颈不在模型，在 harness 的执行面权限**：
+现有 `tools/pre-execute` 里 `exec.arguments` 实测不可写（`pipeline.ts:159 deepFreeze`），
+所以「确定性改写参数」这条路被 dsh 架构封死。可行路径是**把确定性前移到工具侧**（已完成 L1/L2），
+并向「意图结构化 → 会话级路由 → 执行层契约 → 治理闭环」四个方向扩展。
+**整合方向**：工具与 harness 共用同一个 cordis 插件实例（加 `inject`），而不是两个插件各自为政——
+但必须先解决 scoped ctx 事件能否收到的验证（见 §5）。
+
+---
+
+## 0. 三方调研交叉验证（本次新增证据）
+
+| 来源 | 核心结论 | 与本机关系 |
+|---|---|---|
+| 深度调研（DataBuddy / 薄编排器 / Deterministic-LLM Sandwich / vLLM Semantic Router）| 「模型负责判断，Harness 负责执行，安全收住边界」；「薄编排器」只管状态/门禁/顺序，领域推理交给专门 agent；Deterministic→LLM→Deterministic 三明治 | 与 `STRATEGY.md` CoALA 骨架同源；本机 harness 已是「薄编排器」雏形 |
+| 社区工程（Anthropic advanced-tool-use / OpenAI strict function calling / MCP annotations / LangGraph durable execution）| Tool Search 按需加载 79.5%→88.1%、token 77K→8.7K；input_examples 复杂参数 72%→90%；工具注解分级只读/破坏性；结果压缩 200KB→1KB | 8 个可落地模式，见 §3-§4 |
+| 学术（Less-is-More DATE2025 / ReWOO / LLMCompiler ICML2024 / Outlines / DSPy / Anthropic Building Effective Agents）| 工具免微调收敛：Qwen2-7B BFCL 成功率 68%、工具准确率 87%、时间 −70%（46→19 工具）；LLMCompiler 输出依赖 DAG 确定性并行调度，延迟 −1.4~3.7×、准确率 +9%；约束解码 O(1) 引导、CFG 约束超 few-shot；DSPy 离线编译 llama2-13b GSM8K 9%→47%；workflows 优于 agents 于定义明确任务 | 「模型只输出意图 + 语义槽，路径/行号/参数由工具层填充」正是 94%→96% 的上限延伸；DAG 并行契合 smart 工具可并行读；约束解码是 L1 意图结构化的硬保障 |
+
+**关键判断**：这些收益里 **80% 不需要换模型、不需要微调**，纯靠工具契约 + harness 架构就能拿到。
+
+---
+
+## 1. 现状盘点：外包已经做到哪（诚实基线）
+
+### 1.1 已落地（生产生效）
+- **L1 引用化**：smart_read/edit/write/glob/grep 五个工具，工具侧做 basename 锚定、行号/symbol 定位
+- **L2 确定性解析**：`path_resolver.mjs`（热点父目录+stat 唯一性）、`locator_resolver.mjs`（行号定位原文）
+- **能力卸载**：原生 5 工具通过 `agent/created` 里 `restrict({deny})` 从模型工具面移除（`capability_unload.mjs`）
+- **实测效果**：BFCL 94%→96%（+2pp，p=0.18 不显著）；但**结构性收益确凿**：参数值错误 6→0、不复述 schema（−71%）、兜圈子（写文件交付）消除
+
+### 1.2 零件状态（未装配）
+- L5 验证回问：`tools/pre-execute` 里 `argOffloadEnabled` 默认关，且 exec.arguments 不可写 → 只能 deny 回问（失败后补一轮，非源头解决）
+- 动态工具池：`dynamic_tool_pool.mjs` 有 choosePool 分类，但 `dynamicToolPoolEnabled: false`；**隐患**：CORE 白名单写的是原生工具名，一旦启用会裁掉 smart_*（§5.3 必须修）
+
+### 1.3 架构封死（别重试）
+- harness 里改写 `exec.parameters` → `deepFreeze` 抛错（2026-12-01 实测）
+- harness apply 顶层 `ctx.tools.register` → 工具不进列表（scope/时机不对）
+- harness 里 `agent.ctx.tools.restrict` → 收不到 scoped 事件（harness 无 inject）
+
+---
+
+## 2. 目标架构：五层闭环（意图 → 路由 → 编排 → 执行 → 治理）
+
+```
+用户消息
+   │
+   ▼
+┌─────────────────────────────────────────────────────────┐
+│ L1 意图映射（概率，唯一保留给模型的语义判断）              │
+│   模型输出结构化意图 DAG {plan:[{id,tool,args_ref,deps}],  │
+│                          needs_clarification}             │
+│   ——不是自由文本，是 strict JSON schema（additionalProperties:false）│
+│   ——ReWOO 模式：一次性出蓝图，(计划,证据) 解耦，观察不回灌    │
+└──────────────────────┬──────────────────────────────────┘
+                       ▼
+┌─────────────────────────────────────────────────────────┐
+│ L2 路由（确定性优先，语义兜底）                            │
+│   规则闸门（关键词/正则，1-2ms）→ 工具集选择 → 置信度       │
+│   不确定 → fail-open 不裁剪（复用 dynamic_tool_pool 思路）  │
+└──────────────────────┬──────────────────────────────────┘
+                       ▼
+┌─────────────────────────────────────────────────────────┐
+│ L3 编排（薄编排器：状态/门禁/顺序，不碰领域推理）           │
+│   DAG 拓扑排序：readOnly 工具并行、写工具串行（LLMCompiler）│
+│   会话级状态机 + checkpoint + 预算/步数上限 + 可恢复        │
+│   拒绝「模型自己决定循环退出」——退出条件必须是代码          │
+└──────────────────────┬──────────────────────────────────┘
+                       ▼
+┌─────────────────────────────────────────────────────────┐
+│ L4 执行（确定性计算外包的核心落点）                        │
+│   smart_* 工具 = 契约层：严格 schema + 幂等 + 有界返回      │
+│   工具侧锚定/定位（已完成 L1/L2）+ 结果按引用传递           │
+│   新增：执行结果结构化 findings（不是塞满上下文的文本）      │
+└──────────────────────┬──────────────────────────────────┘
+                       ▼
+┌─────────────────────────────────────────────────────────┐
+│ L5 治理（Deterministic-LLM Sandwich 的后置验证）           │
+│   pre: schema 校验 → LLM → post: 完成谓词独立判定          │
+│   风险分级（readOnly/destructive）+ dry-run + 审计 trace    │
+│   完成谓词：产物可定位/动作可回放/结果可核验（DataBuddy 三判据）│
+└─────────────────────────────────────────────────────────┘
+```
+
+**贯穿原则**：控制平面（L1-L3,L5，确定性）与执行平面（L4，工具）分离。
+模型只在 L1 出现一次，且输出必须是可校验的结构化意图。
+
+---
+
+## 3. 可落地机制清单（按 ROI 排序，★=纯本地 Node.js 可做）
+
+| # | 机制 | 来源实证 | 本机落地方式 | ROI |
+|---|---|---|---|---|
+| M1 | **工具契约强化**：strict schema + 幂等键 + 有界返回 + 可行动错误 | OpenAI strict / MCP annotations / Anthropic 工具指南 | ⚠️ dsh 不支持工具级 annotations（`schema.ts:484`）→ 风险分级改为 harness 侧静态表；工具返回值加截断+继续提示 | ★★★ |
+| M2 | **意图结构化**：模型输出 `{intent,slots,needs_clarification}` strict JSON | OpenAI strict=true；Anthropic input_examples 72%→90% | 在 system prompt + 工具描述里固化；低置信追问 | ★★★ |
+| M3 | **执行结果压缩**：工具返回结构化 findings，不塞原文 | Anthropic code-execution-with-MCP 200KB→1KB | smart_grep 已截断；扩展到 smart_read 的 concise/detailed 枚举 | ★★★ |
+| M4 | **会话级工具池**：按意图标签选工具集 | Anthropic Tool Search 79.5%→88.1% | 修 `dynamic_tool_pool.mjs` CORE 白名单→smart_*；关键词闸门 | ★★ |
+| M5 | **风险分级 + dry-run**：readOnly 免确认，destructive 先预览 | MCP annotations / OpenHands / 社区护栏 | 工具注解 + harness pre-execute 分级；写操作返回 diff | ★★ |
+| M6 | **完成谓词**：独立于「进程退出」判定任务真完成 | DataBuddy 三判据 / Levy Street | harness 已有 verify-on-edit/present 深检；补「产物可定位」 | ★★ |
+| M7 | **级联路由**：规则闸门先，LLM 语义兜底 | vLLM Semantic Router / TrueSight 快慢路径 | 关键词正则 1-2ms 前置；难例才走 35B | ★ |
+| M8 | **Cognitive Circuit Breaker**：同参重复调用 N 次跳闸 | EAM sidecar / 本机 D1 已有 | harness D1 重复探测已实现，补跨步语义相似检测 | ★ |
+| M9 | **计划-证据解耦（ReWOO 模式）**：Planner 一次性输出蓝图，Worker 执行工具填证据，Solver 统一作答，观察不回灌中间步骤 | ReWOO 2023 token 效率 5×、准确率 +4%；工具失败更鲁棒 | 35B 在一步内输出 `{plan:[{tool,args_ref}...]}`；harness 执行后只在末尾汇总一次结果，杜绝「观察回灌→反复自我怀疑」的兜圈子 | ★★★ |
+| M10 | **意图 DAG + 确定性并行调度（LLMCompiler 模式）**：模型输出依赖 DAG，harness 拓扑排序、只读并行、写串行 | LLMCompiler ICML2024 延迟 −1.4~3.7×、成本 −3.3~6.7×、准确率 +9% | smart_read/glob/grep 标记 readOnly，可并行；smart_edit/write 串行；DAG 由 harness 调度而非模型 | ★★ |
+| M11 | **约束解码锁 schema**：llama.cpp grammar/JSON mode 硬约束 tool-call 输出 | Outlines O(1)、JSONSchemaBench 下游 +4%、LMQL 成本 −26~85% | 若 dsh 采样层可接 grammar 则锁 L1 意图 schema；否则 harness 层 schema 校验 + 有界重试（dsh 不可改采样时用降级） | ★★ |
+| M12 | **DSPy 式离线编译示例**：用 20–50 条真实轨迹 bootstrap 工具描述/示例，离线生成 harness 配置 | DSPy llama2-13b GSM8K 9%→47%（需标注集） | 不用运行时优化；从 BFCL 历史正确轨迹里抽 20–50 条，离线生成 input_examples 写进工具描述 | ★ |
+
+---
+
+## 4. 分阶段落地路线
+
+### P0（本周，低风险高收益）
+1. **修 `dynamic_tool_pool.mjs`**：CORE 白名单 `read/edit/write/glob/grep` → `smart_read/smart_edit/smart_write/smart_glob/smart_grep`（防未来启用时裁错）
+2. **风险分级表**：⚠️ dsh `DefineToolOptions` **不支持 annotations 字段**（`schema.ts:484` 只有 name/description/parameters/output/deferLoading/timeoutMs/isConcurrencySafe）→ MCP 的 readOnlyHint 用法不适用。改为在 harness 侧维护 `工具名→风险级` 静态表（readOnly/reversible-write/irreversible），pre-execute 按级决定自动/确认/拒绝
+3. **结果有界**：smart_read 加 `concise/detailed` 返回粒度开关
+
+### P1（一周内，需验证 scoped ctx）
+4. **工具整合进 harness**（见 §5）：统一插件实例
+5. **意图结构化**：把 smart_edit 的 locator 从「可选」升级为「schema 强约束」——不给 old_string 字段，只给 locator
+
+### P2（两周，可观测驱动）
+6. **完成谓词 + 审计闭环**：每个写操作带幂等键，trace 记录 tool_call 与验证结果
+7. **Cognitive Circuit Breaker**：D1 补跨步语义相似检测
+8. **评测**：建「路径错误率/old_string 失败率」改造前后对照集（KR2 hold-out 基准的雏形）
+
+---
+
+## 5. 工具整合进 harness：方案与风险
+
+### 5.1 为什么必须整合
+现在两个插件各自为政：harness（`agent-harness`）管治理，smart-tools（`dsh-smart-tools`）管工具面。
+问题：
+- harness 收不到 scoped 事件（无 inject）→ 治理钩子拿不到 agent.ctx.tools
+- smart-tools 插件的卸载逻辑（agent/created restrict）与 harness 的 D5 风险门控是**同一个目标的两半**，却在不同进程上下文里
+
+### 5.2 四种整合方案对比（源码证据见下）
+| 方案 | 做法 | 风险 | 改动量 |
+|---|---|---|---|
+| A | harness 加 `export const inject=['tools','agents']`，工具逻辑搬进 harness | **高／致命**：服务 uid 变动 → 主 fiber `_unload()+_reload()`（`cordis/src/fiber.ts:617-645`）→ `apply()` 重跑 → `states/goalAnchors/safetyFlagsMap/consumedFeedback`（`index.mjs:1419-1430`）全部重置，15+ 守卫会话状态丢失 | 中 |
+| B | 保持独立插件，harness 通过 `ctx.get('tools')` 共享 | 治标不治本；apply 时服务可能未就绪、拿不到 scoped ctx → 无法 restrict | 小 |
+| C | 主插件 inject + 独立插件改薄壳 | 最高：(a) 风险 + 双重注册抛错（`dsh-tools/src/index.ts:123`）+ 双 restrict 交叉 | 大 |
+| **A′（推荐）** | **主插件不加 export inject；在 `apply()` 内用 `ctx.inject(['tools','agents'], cb)` 开带 inject 的子 fiber 承载注册/卸载** | **低**：主 apply/守卫零改动，子 fiber 随父卸载；只需删 bundle 里的 dsh-smart-tools 防重复注册 | 中 |
+
+### 5.3 为什么 A′ 是正解（硬证据）
+1. **不能给主插件加 export inject**：`cordis/src/fiber.ts:617-645` + `cordis-plugin-loader/src/index.ts:128-134` — inject 依赖服务 uid 变化时 fiber 会 `_unload()+_reload()`。317KB 主插件的 `apply()` 重跑会重建全部会话状态（`index.mjs:1419-1430`），15+ 守卫的 P0 压缩存档、todo 回灌、D5 预算全部丢失。
+2. **`ctx.inject(deps, cb)` 是正解**：`cordis/src/reflect.ts:235` 混入该 API，开出的子 fiber 享受「等服务就绪 + scoped ctx」，但随父卸载而不触发主 apply 重载（`fiber.ts:271`）。官方同类写法：`dsh-goal-round-driver/src/index.ts:20,77,268`（函数式插件 + inject + `ctx.on('agent/created')`）。
+3. **scoped ctx 事件**：`agent/created` 在首次 prompt assembly 之前（`dsh-agent/src/index.ts:102-118`），用 serial 派发并等待完成（`:564`）。之前 harness 收不到该事件是加载时序/scope tag 问题——A′ 加 `agents.list()` 兜底覆盖「启动期已创建的 agent」。
+4. **timing 铁律**：`agent-loop/src/agent.ts:298-302` 先 `tools.resolve()` + `systemPrompt.assemble()` 才到 `agent/pre-step` — 所以在 pre-step 里 restrict 会晚一整步，触发 `unknown tool`。必须在 `agent/created` 里做。
+5. **disposer 泄漏**：独立插件的 `ctx.on('dispose')` 在 cordis core 里 grep 不到发射点 → 很可能从不触发。A′ 改用 `ctx.effect()`（`fiber.ts:424-445`），随 fiber 卸载自动执行。
+6. **顺带修掉 TDZ 隐患**：`index.mjs:1400-1406` 有一段顶层 `ctx.tools.register(smart_read)` 死代码（开关默认 false），且 `info` 在 1407 才定义 → 一旦开启会抛 ReferenceError。整合时删除这段。
+
+### 5.4 A′ 代码骨架（已验证模块齐全）
+```js
+// index.mjs 顶部补 import（tools/ 下 5 个模块与插件目录逐字节相同，已 diff 确认）
+import { makeSmartEditTool } from './tools/smart_edit_tool.mjs'
+import { makeSmartWriteTool } from './tools/smart_write_tool.mjs'
+import { makeSmartGlobTool, makeSmartGrepTool } from './tools/smart_search_tool.mjs'
+
+// 删除 1400-1406 顶层 register 死代码；在 info/warn 定义之后：
+const UNLOAD_NATIVE = ['read', 'edit', 'write', 'glob', 'grep']
+if (cfg.smartToolsIntegrationEnabled !== false) {
+  ctx.inject(['tools', 'agents'], (toolCtx) => {
+    const defs = [
+      ['smart_read', () => makeSmartReadTool({ maxChars: cfg.smartMaxChars ?? 20000 })],
+      ['smart_edit', () => makeSmartEditTool({ maxChars: cfg.editMaxChars ?? 8000 })],
+      ['smart_write', () => makeSmartWriteTool({})],
+      ['smart_glob', () => makeSmartGlobTool({})],
+      ['smart_grep', () => makeSmartGrepTool({})],
+    ]
+    for (const [n, make] of defs) {
+      try {
+        toolCtx.effect(() => toolCtx.tools.register(make()), `[smart-tools] ${n}`)
+        info(`[smart-tools] ${n} registered`)
+      } catch (e) { warn(`[smart-tools] ${n} failed: ${String(e).slice(0, 120)}`) }
+    }
+    const unloaded = new WeakSet()
+    const unload = (agent) => {
+      if (!agent?.ctx?.tools?.restrict || unloaded.has(agent)) return
+      unloaded.add(agent)
+      try {
+        toolCtx.effect(() => agent.ctx.tools.restrict({ deny: UNLOAD_NATIVE }),
+          '[smart-tools] unload-native')
+        info('[smart-tools] unloaded native 5')
+      } catch (e) { warn('[smart-tools] unload failed: ' + String(e).slice(0, 140)) }
+    }
+    toolCtx.on('agent/created', ({ agent } = {}) => unload(agent))
+    try { for (const a of toolCtx.agents.list()) unload(a) } catch { /* fail-open */ }
+  })
+}
+```
+
+### 5.5 整合同步清单（权威源 → 运行版）
+1. `index.mjs`（新 A′ 块）；2-4. `tools/smart_edit_tool.mjs` / `smart_write_tool.mjs` / `smart_search_tool.mjs`（运行版缺）；5. `tools/dynamic_tool_pool.mjs`（CORE 已修）；6. profile `package.json` bundles **删除 `dsh-smart-tools`**（防双重注册）；7. `cordis.patch.yml` 可选加 `smartToolsIntegrationEnabled` 开关。**保留** `plugins/dsh-path-anchor/` 源目录作回滚备份。
+
+### 5.6 待验证（推测，非硬证据）
+- harness 之前收不到 `agent/created` 的根因（源码层 untagged 监听器应全局收到，实证却收不到）— A′ 用 `agents.list()` 兜底规避。
+- 整合后仍需并行调用压测（历史偶发 `unknown tool` 可能与 toolSet 快照竞态有关）。
+
+---
+
+## 6. 诚实边界
+
+1. **+2pp 不显著**：p=0.18，单次运行，不能宣称「工具改造提升分数」；结构性收益（value_error 6→0）更可信
+2. **模型层问题外包不了**：函数名幻觉（wrong_func_name 2→2 持平）、语义理解漂移（4 道退化题）——这是 35B 能力上限，工具面解决不了
+3. **exec.arguments 不可写**：dsh 架构封死 harness 内参数改写，所有确定性必须前移到工具侧
+4. **11-24→12-02 跨 9 天**：harness 改动远不止工具面，思维链 −13% 不能全归功于工具改造
+5. **社区百分比数据**：Tool Search 79.5%→88.1% 等来自 Opus/大厂，本机 35B 不能直接外推
+
+---
+
+## 7. 下一步（等子任务补充后定稿）
+
+- [ ] 学术调研子任务：补约束解码/DSPy/Toolformer 的论文实证
+- [ ] 整合路径子任务：给出 A/B/C 方案的代码骨架与源码证据
+- [ ] P0 三项落地（修白名单、工具注解、结果有界）
+- [ ] 整合方案定稿 + 用户拍板后实施

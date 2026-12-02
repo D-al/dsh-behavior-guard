@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [TOOL_ORCHESTRATION_MASTER_PLAN_20261202.md](TOOL_ORCHESTRATION_MASTER_PLAN_20261202.md) | **工具编排与确定性外包总体方案** | **意图→路由→编排→执行→治理五层闭环;三方调研(Less-is-More工具收敛-70%时间/ReWOO计划-证据解耦/LLMCompiler DAG并行-3.7x/Anthropic Tool Search 79.5→88.1%);12个可落地机制;整合正解A′=ctx.inject子fiber(主插件加export inject会重载fiber丢15+守卫状态);P0已修工具池白名单冲突+补56项回归测试** |
 | [BFCL_THINK_DEEP_DIVE_20261202.md](BFCL_THINK_DEEP_DIVE_20261202.md) | **新旧300题思维链深度对比** | **思维链中位-13.1%(330题配对);复述schema行为7%→2%(-71%);兜圈子(写文件交付)消除(原生write卸载切断路径);耗时实测持平(33.6→32.1s,此前3倍是secs口径假象);思维链分配更合理(简单题-96%/复杂题+719%)** |
 | [BFCL_FULL_COMPARISON_20261202.md](BFCL_FULL_COMPARISON_20261202.md) | **BFCL全量三类对比** | **94.0%→96.0% +2.0pp(修10退4);错题18→12;value_error 6例→0例(结构性);McNemar p=0.180不显著;函数名幻觉持平** |
 | [BFCL_SCORE_AFTER_TOOL_SURFACE_20261202.md](BFCL_SCORE_AFTER_TOOL_SURFACE_20261202.md) | **BFCL标准化评分改造后复测** | **同30题配对 历史27/30(90%)→改造后30/30(100%);历史全量simple95/multiple95/parallel92/平均94%;纠正KR三态非标准化评分;修BFCL脚本硬编码node路径(22.22.2已失效→动态读current)** |
