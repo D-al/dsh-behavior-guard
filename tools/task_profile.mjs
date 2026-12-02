@@ -1,50 +1,44 @@
 /**
- * 任务级上下文（2026-11-21）：给所有守卫一个共享的"这是什么任务"信号。
+ * task_profile.mjs — 任务画像：唯一真相源（2026-12-02 统一）
  *
- * 根因：今晚 4 个守卫假阳性（todo 闹钟/深检路径/Critic 截断/交付闸门）共同点是——
- * 每个守卫只看自己管的场景发生了没，却不知道"这个任务到底需要多少守卫"。
- * 本模块把"任务类型"外置成纯函数，守卫共享它，而不是各自用代理指标猜。
+ * 之前有三份实现（index.mjs:157 / 本文件 / selective_verification.mjs），
+ * 行为已漂移：
+ *   - index.mjs 权威版有 complexity 判定、shellWriteCount、简单写任务不触发 todo 闹钟
+ *   - 本文件旧版缺这些 → 单测断言 artifact.needsTodo=true，与生产不符（测了个寂寞）
+ *   - selective_verification.mjs 旧副本从未被引用
  *
- * 设计原则（ADR-0012 确定性优先、零 LLM）：
- * - 只用 state 里已有的确定性信号（writeCalls / lastProduct / verifyRan / step）
- * - 不调模型、不猜语义——猜语义是 M9 分类器的事，且需独立标签，今晚未满足前提
- * - 保守：信号不足时返回"需要守卫"（fail-closed），只在明确只读时放松
+ * 现在：本文件 = 权威实现；index.mjs 改为 import；其他两份标 deprecated。
+ *
+ * 纯确定性信号、零 LLM。依据 ADR-0012。
  */
+
+/** 确定性复杂度判定（不让模型自评——arXiv:2509.03581 / 2409.12183） */
+export function taskComplexity(s) {
+  const first = String(s?.initial || '')
+  const MULTI_MARK = /分别|逐一|依次|逐项|对比|比较|多个|每个|各[自个]|列表|清单|步骤|先.*再|然后|以及|同时|批量|一系列|几个|三项|多项|重构|迁移|排查|分析.*并/i
+  return first.length >= 100 || MULTI_MARK.test(first) ? 'complex' : 'simple'
+}
 
 /**
  * @param {object} s - harness 的 session state
- * @returns {{kind, needsTodo, needsVerify, needsDeepReview, needsTreeCheck, reason}}
+ * @returns {{kind, complexity, needsTodo, needsVerify, needsDeepReview, needsTreeCheck, reason}}
  */
 export function taskProfile(s) {
-  // state 缺失 = 信号不足 → fail-closed（要求全部守卫），绝不因缺信号而放松
-  if (!s || typeof s !== 'object') {
-    return { kind: 'unknown', needsTodo: true, needsVerify: true, needsDeepReview: true,
-      needsTreeCheck: true, reason: 'state 缺失——fail-closed，不放松任何守卫' }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) {
+    return { kind: 'unknown', complexity: 'unknown',
+      needsTodo: true, needsVerify: true, needsDeepReview: true, needsTreeCheck: true,
+      reason: 'state 缺失——fail-closed，不放松任何守卫' }
   }
-  const state = s
-  const writeCalls = Number(state.writeCalls || 0)
-  const product = String(state.lastProduct || '')
-  const hasProduct = product.length > 0
-
-  // 只读任务：本轮没有任何写调用，也没有产物——纯查询/读取/问答
+  const writeCalls = Number(s.writeCalls || 0) + Number(s.shellWriteCount || 0)
+  const hasProduct = String(s.lastProduct || '').length > 0
+  const complexity = taskComplexity(s)
   if (writeCalls === 0 && !hasProduct) {
-    return {
-      kind: 'read-only',
-      needsTodo: false,
-      needsVerify: false,
-      needsDeepReview: false,
-      needsTreeCheck: false,
-      reason: '本轮无写调用且无产物——纯只读任务，交付/验证/深检守卫不适用',
-    }
+    return { kind: 'read-only', complexity, needsTodo: false, needsVerify: false,
+      needsDeepReview: false, needsTreeCheck: false,
+      reason: '本轮无写调用且无产物——纯只读任务' }
   }
-
-  // 有写调用或产物：按 ADR-0013 append-only 与 verify-on-stop 纪律，需要验证
-  return {
-    kind: hasProduct ? 'artifact' : 'mutating',
-    needsTodo: true,
-    needsVerify: true,
-    needsDeepReview: true,
-    needsTreeCheck: true,
-    reason: hasProduct ? '有产物，需验收/深检' : '有写调用，需验证',
-  }
+  return { kind: hasProduct ? 'artifact' : 'mutating', complexity,
+    needsTodo: complexity === 'complex',   // 简单写文件任务不再被闹钟逼建 todo
+    needsVerify: true, needsDeepReview: true, needsTreeCheck: true,
+    reason: hasProduct ? '有产物，需验收/深检' : '有写调用，需验证' }
 }

@@ -55,6 +55,9 @@ import { evaluate as _evaluateToolRisk } from './tools/tool_risk_policy.mjs'
 import { detectCrossToolProbe as _detectCrossToolProbe } from './tools/cross_tool_probe.mjs'
 // 2026-12-02 集中式守卫预算账本（把 30+ 个拍脑袋阈值收敛到数据驱动的统一记账）
 import { createGuardLedger as _createGuardLedger, PRIORITY as _GUARD_PRIORITY } from './tools/guard_budget.mjs'
+// 2026-12-02 taskProfile 唯一真相源（原 index.mjs 内联副本已漂移，删除）
+import { taskProfile as _taskProfile } from './tools/task_profile.mjs'
+const taskProfile = _taskProfile
 // 2026-12-02 工具面×守卫融合：统一策略表（呈递+风险+守卫约束一份真相源）
 import { feedbackFromGuard as _feedbackFromGuard, TOOL_POLICY as _TOOL_POLICY } from './tools/tool_surface_policy.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
@@ -153,31 +156,7 @@ export const name = 'agent-harness'
 // ── 任务级上下文（2026-11-21）：守卫共享"这是什么任务"信号 ──
 // 根因：4 个守卫假阳性（todo/深检/Critic/交付闸门）都是"只看自己管的场景发生没"，
 // 却没有全局协调"这个任务到底需要多少守卫"。纯确定性信号，零 LLM。
-// 独立可测版见 tools/task_profile.mjs（4/4 测试）。
-function taskProfile(s) {
-  if (!s || typeof s !== 'object') {
-    return { kind: 'unknown', needsTodo: true, needsVerify: true, needsDeepReview: true,
-      needsTreeCheck: true, reason: 'state 缺失——fail-closed，不放松任何守卫' }
-  }
-  const writeCalls = Number(s.writeCalls || 0) + Number(s.shellWriteCount || 0)
-  const hasProduct = String(s.lastProduct || '').length > 0
-  // 2026-12-01：确定性复杂度判定（0 LLM）——规则驱动，不让模型自评
-  // 依据：arXiv:2509.03581 "plan only when necessary" 纯提示会退化为全规划/不规划；
-  //       arXiv:2409.12183 用任务类型而非模型感觉决定是否展开推理。
-  // 首条用户消息短 + 无多步骤标记 → simple → 不触发 todo 闹钟（根治 069abf6f 式误报）
-  const first = String(s.initial || '')
-  const MULTI_MARK = /分别|逐一|依次|逐项|对比|比较|多个|每个|各[自个]|列表|清单|步骤|先.*再|然后|以及|同时|批量|一系列|几个|三项|多项|重构|迁移|排查|分析.*并/i
-  const complexity = first.length >= 100 || MULTI_MARK.test(first) ? 'complex' : 'simple'
-  if (writeCalls === 0 && !hasProduct) {
-    return { kind: 'read-only', complexity, needsTodo: false, needsVerify: false,
-      needsDeepReview: false, needsTreeCheck: false,
-      reason: '本轮无写调用且无产物——纯只读任务' }
-  }
-  return { kind: hasProduct ? 'artifact' : 'mutating', complexity,
-    needsTodo: complexity === 'complex',   // 简单写文件任务不再被闹钟逼建 todo
-    needsVerify: true, needsDeepReview: true, needsTreeCheck: true,
-    reason: hasProduct ? '有产物，需验收/深检' : '有写调用，需验证' }
-}
+// taskProfile 已外置到 tools/task_profile.mjs（2026-12-02 单一真相源，消除三份漂移）
 
 // ── 杠杆B：错误恢复剧本（0 LLM；只读结构化字段，不扫内容）────────────────
 // 只处理【首次失败】：D1/D2 管重复探测，本函数管第一次出错时的确定性修正动作。

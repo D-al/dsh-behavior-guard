@@ -731,3 +731,55 @@ SIEM 告警疲劳治理（TPR<5% 列为退休候选，top5 规则产 >60% 告警
 并用 WeakMap 账本实现"运行时信号→下一窗口呈递"的安全回灌。
 这同时解决了 §13 审计发现的"防不存在的工具"问题——`rm/delete/shell` 从呈递策略移除，
 真实高频的 pwsh 纳入约束（maxCallsPerTurn=12）。
+
+
+---
+
+## 15. 还能外包什么：判据与盘点方法（2026-12-02 23:30）
+
+### 15.1 今晚思路的抽象（可复用判据）
+四步模板：
+1. **分离语义与确定性**：列出模型在该环节做的所有动作，逐个问：
+   ① 值能否由本地状态确定性推导？② 错误能否无模型断言检测？③ 是否依赖语义判断？
+   ①②③命中=可外包；③是核心=留给模型。
+2. **选外包载体**：单参数→工具侧锚定（smart_*）；多步结构→元工具（orchestrate）；
+   呈递/权限→统一策略表；阈值→离线校准；时序冲突→账本+安全窗口回灌。
+3. **单一真相源**：确定性判定只能有一份实现，否则漂移（见 §15.3 实证）。
+4. **可验证**：外包前后做 A/B 或至少结构断言，不用"代码存在+单测过"冒充生效。
+
+### 15.2 盘点结果：不是"还有哪些能外包"，而是"已外包的哪些没接上/漂移"
+扫 35 个 tools/*.mjs 确定性模块：
+- 导出函数从未被 index 或其他模块引用：`path_arg_rescue.mjs`（已判定本机无适用场景，符合预期）、
+  `orchestration_plan.mjs`（被 orchestrate_tool 间接引用，正常）
+- **发现真正的漂移**：`taskProfile` 有**三份实现**
+  - `index.mjs:157` 权威版：含 complexity 判定、shellWriteCount、简单写任务不触发 todo 闹钟（12-01 修复）
+  - `tools/task_profile.mjs` 旧版：缺上述，只有单测引用
+  - `tools/selective_verification.mjs` 旧副本：从未被引用，已标 DEPRECATED
+- **更严重的发现**：旧单测 4/4 全绿，但断言 `artifact.needsTodo=true` 与生产行为相反
+  （生产早已改为 `complexity==='complex'`）→ **测试通过但测的是另一份代码**。
+  这是"文档宣称完成≠代码实际生效"的又一种形态：单测绿≠测了生产代码。
+
+### 15.3 本次落地（消除漂移，不是造新工具）
+- `tools/task_profile.mjs` 升级为**唯一真相源**（含 taskComplexity 导出）
+- `index.mjs` 删掉内联副本，改为 import；`selective_verification.mjs` 标 DEPRECATED
+- `test_task_profile.mjs` 重写 10 项：覆盖 complexity / shellWriteCount / 数组 fail-closed
+  ——这些是旧单测测不到的生产真实行为
+
+### 15.4 仍可外包但本次未做（候选清单，按今晚判据排序）
+| 候选 | 模型现在做的确定性工作 | 外包机制 | 判定 |
+|---|---|---|---|
+| verify 证据判定 | 模型自述"我验证了" vs 文件系统确定性检查 | 已有 verification-state.mjs（COMMAND/READBACK/INDEPENDENT），但 6+ 处手动 vsUpgrade 分散 | 待统一（同 taskProfile 模式）|
+| present 交付声明 | 路径存在/非空/幂等 | workspaceSnapshot + hash 已有；D4 触发条件本机不存在（§13 审计）| 先修触发条件，非外包 |
+| todo_write 状态机 | 全量覆盖数组、status 枚举 | add/done/update 意图 + 工具侧状态机 | 中收益，需先剔除栈溢出噪声 |
+| ask_user_question 结构 | options 必填/去重 | 枚举锚定+去重（不做"该不该问"）| 低收益 |
+| 工具参数默认值/枚举 | 模型手打可推导值 | schema 层 constrained decoding（llguidance）| 本机 llama.cpp 支持但需验证 thinking 冲突 |
+| 上下文压缩 | 模型摘要（KV 后缀税）| append-only 注入（已做）| 已完成 |
+
+**明确不做**（依赖语义判断，外包不了）：web_search query、图片内容、"该不该问用户"、
+危险命令的 LLM 判定、能力令牌（dsh 无验证点）。
+
+### 15.5 结论
+今晚最重要的收获不是又造了几个工具，而是**找到了盘点方法**：
+外包 Done 之后要回头查"是否只有一份实现、单测是否测的是生产代码"。
+否则会出现三份 taskProfile 漂移 + 单测全绿但测反了的情况。
+「还能外包什么」的答案是：**先收口已有的确定性判定，再考虑新增**。

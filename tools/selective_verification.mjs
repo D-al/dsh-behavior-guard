@@ -1,6 +1,12 @@
 // selective_verification.mjs — S15: Selective Verification Gate (v1, 2026-11-21)
 // 纯规则门控版（零 LLM）。复用 taskProfile 的 needsDeepReview/needsTreeCheck 信号，
 // 只对高风险写操作做深度验证，只读任务跳过。
+//
+// ⚠️ DEPRECATED (2026-12-02)：本文件的 taskProfile 是 index.mjs:157 的**旧副本**，
+// 已漂移——缺 complexity 判定、shellWriteCount、简单写任务不触发 todo 闹钟（12-01 修复）。
+// 权威实现在 index.mjs:157（内联，因 harness 单文件加载）。本模块从未被生产引用，
+// 保留仅为历史参考。**新代码不要 import 这里的 taskProfile/verifyGate**。
+// 如需复用确定性任务画像，应从 index.mjs 导出或使用 tools/task_profile.mjs。
 
 /**
  * taskProfile — 轻量实现（与 index.mjs §33 等价，独立可测）
