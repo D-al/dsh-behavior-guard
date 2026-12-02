@@ -550,3 +550,64 @@ args: {"steps":[{"do":"grep","target":"smart","in":"critbank.json"},
 - **不启用 dsh PTC**：PTC 的 run_code 把语法负担转给模型，与 35B 短板正面冲突；
   内置元工具是本机最优路径。
 - **可度量指标**（子任务建议）：T2 ≥5/6、T3 ≥4/6、语法错=0；本次实测语法错=0 已达成。
+
+
+---
+
+## 12. 守卫预算从拍脑袋到数据驱动（2026-12-02 22:00）
+
+### 12.1 问题：30+ 个阈值从未校准
+`index.mjs:247-527` + `1308-1315` 有 30+ 个硬编码上限：maxInjectionsPerTurn/Session、
+maxInjectionTokens、verifierMaxPerSession、maxPresentGatePerTurn/Session、
+readDenyThreshold、breakerWarnAt/BlockAt/TerminateAt、maxControlPerSession、
+mindStateLoopThreshold、targetEquivBudget 等。全部凭经验设定，从未用真实数据验证。
+更严重的是预算判断散落在 **13 处 `sharedInjections += 1`**，守卫之间互相挤占——
+`index.mjs:2706` 注释记录了真实事故："FEP 注入挤掉 D5 审计额度"。
+
+### 12.2 调研结论：混合模式（c）
+- 【工业】OpenAI / Anthropic / LangGraph 共同主张：guardrail 按真实失败率和可证收益增设，
+  不按直觉堆；预算应有集中入口（LangGraph recursion_limit / OpenAI tripwire）。
+- 【论文】SPC（统计过程控制）3-sigma、CUSUM ARL 用于异常阈值；TAB/ATOM 支持自适应预算调度。
+- 【反模式】样本 <100、A/B 数据混入、按 step 当独立样本（实际同会话内相关）、只看误报率。
+  本机刚踩过：把 32.3% 栈溢出级联当成"工具失败率"（§9.10）——数据源污染比算法缺陷更致命。
+
+### 12.3 落地（3 件）
+1. **`tools/guard_budget.mjs` 集中式账本**（15 项单测）
+   - 优先级分级：SAFETY 100 > DELIVERY 90 > CORRECTOR 80 > AUDIT 70 >
+     CONTINUITY 60 > REFLECTION 40 > DIAGNOSTIC 10
+   - 高优先级保留额度（低优先级不能吃满）；per-turn / per-session / token 三重预算
+   - `record()` 只记账、`request()` 真限流、`force` 仅安全守卫可绕过
+   - 全部决策进 history，可观测谁吃了预算/谁被饿死
+2. **`tools/calibrate_guard_thresholds.py` 离线校准器**
+   - 从 trace 按 sid 过滤 s1 单测假数据（本机 9666 行中 89% 是假数据）
+   - 排除污染 kind（tool_failure/tool_result/diag_*/safety_gate_block）
+   - 统计**所有有效会话**（含 0 触发）的 p50/p95/p99 + bootstrap CI（固定种子可复现）
+   - 样本 ≥100 才推荐改值，建议值取 CI 上界（保守，宁宽勿误伤）
+3. **harness 接入（渐进、默认关）**：`guardLedgerEnabled:false` / `guardLedgerMode:'record'`；
+   每会话挂账本实例、turn/start 调 newTurn；D5 审计（3803）示范接入——
+   request 模式申请预算，record 模式只记账，保留原 `d5Reserve` 逻辑作 fallback。
+   **不擅自改任何生产阈值**——校准结果作为决策依据，由用户拍板。
+
+### 12.4 校准数据（两个口径，结论保守）
+| 守卫 | 当前阈值 | 我的校准器 p95/CI | 子任务独立校准 p95/max | 触发率 | 建议 |
+|---|---:|---|---|---:|---|
+| d1_probe_guard | — | 2 / [2,2] | 3 / 12 | 18% | 有分歧，暂不改 |
+| read_denied | 3 | 1 / [1,2] | 7 / 7 | 10% | 有分歧，需 ZSTD 交叉验证 |
+| control_turn | 24 | 3 / [2,3] | 4.9 / 10 | 26% | 现值过宽但无害 |
+| reflection_live | — | 2 / [2,3] | 4 / 8 | 32% | 有分歧 |
+| handoff_gate | — | 1 / [1,1] | 1 / 2 | 44% | 一致 |
+| tool_risk_denied | 3 | **从未触发** | 0 | 0% | 死配置（默认 off） |
+| cross_tool_probe | — | **从未触发** | 0 | 0% | 死配置（门槛过高） |
+
+**关键洞察**：两个口径给出不同 p95（我的 trace sid 集合 vs 子任务的 840 会话/263 有效会话 ZSTD 交叉验证）。
+这本身证明**校准结果强依赖数据源定义**——不能盲信单一口径。
+死配置（tool_risk/cross_tool_probe/present_gate/tool_pool/verification_state_reset）说明
+这些守卫要么设计默认关、要么阈值高到永不触发——应显式标记而非假装在工作。
+
+### 12.5 结论
+- **需要"专门的编排"吗？需要，但是薄控制器而非新 Agent**：离线脚本算阈值 + 运行时统一账本
+  计数/限额/打点。不新增主 Agent 调用（成本敏感）。
+- **不擅自改生产阈值**：数据有分歧、部分被 A/B 和栈溢出污染，贸然改值风险大于收益。
+  交付的是"能持续校准的基础设施 + 明确的待决策清单"。
+- **下次校准的必做项**：统一会话定义（trace sid vs ZSTD session id）、剔除 A/B 窗口、
+  用留出集验证改阈值后的假阳/假阴率、检测分布漂移。

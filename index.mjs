@@ -53,6 +53,8 @@ import { makeOrchestrateTool as _makeOrchestrateTool } from './tools/orchestrate
 import { evaluate as _evaluateToolRisk } from './tools/tool_risk_policy.mjs'
 // 2026-12-02 M8：跨工具同目标重复探测（换工具名绕过 D1）
 import { detectCrossToolProbe as _detectCrossToolProbe } from './tools/cross_tool_probe.mjs'
+// 2026-12-02 集中式守卫预算账本（把 30+ 个拍脑袋阈值收敛到数据驱动的统一记账）
+import { createGuardLedger as _createGuardLedger, PRIORITY as _GUARD_PRIORITY } from './tools/guard_budget.mjs'
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
 import { resolvePath as _resolvePath, formatDenyReason as _formatPathDeny } from './tools/path_resolver.mjs'
@@ -281,6 +283,11 @@ const DEFAULTS = {
   parallelExploreHintEnabled: true,
   fileFactsCacheEnabled: true,
   maxInjectionsPerSession: 4,
+  // 2026-12-02 集中式守卫预算账本：record 模式只观测不改行为；request 模式才真正限流
+  guardLedgerEnabled: false,
+  guardLedgerMode: 'record',   // 'record' | 'request'
+  guardLedgerPerTurn: 3,
+  guardLedgerPerSession: 12,
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -1605,6 +1612,11 @@ export function apply(ctx, config) {
         safetyFlags: (() => { const k = String(id || ''); if (!safetyFlagsMap.has(k)) safetyFlagsMap.set(k, {}); return safetyFlagsMap.get(k) })(),
         safetyBlockCount: 0, safetySessionBlocks: 0, lastProductHash: '', repeatedWriteCount: 0,
         injectionTokensThisTurn: 0, injectionTokensSession: 0,  // M4：token 预算记账
+        // 2026-12-02 集中式守卫预算账本（record 模式只观测，不拦截——积累数据后再切 request）
+        guardLedger: cfg.guardLedgerEnabled
+          ? _createGuardLedger({ perTurn: cfg.guardLedgerPerTurn, perSession: cfg.guardLedgerPerSession,
+              tokensPerTurn: cfg.maxInjectionTokensPerTurn, tokensPerSession: cfg.maxInjectionTokensPerSession })
+          : null,
         learnSinceTs: new Date().toISOString(),  // P1-2：session 级初始化一次（不在每轮 turn/start 重置，否则跨轮沉淀永久丢失）
         // sid 取有效短 id：session-xxx → xxx 前 8 位（旧版对 session-* 全截成 "session-"，trace 无法区分会话）
         sid: String(id || '').replace(/^session-/, '').slice(0, 8), injectedSkills: [], skillCards: 0, dangerHits: 0,
@@ -1889,6 +1901,7 @@ export function apply(ctx, config) {
         s.continuations = 0
         s.last = undefined
         s.sharedInjections = 0
+        if (s.guardLedger) s.guardLedger.newTurn(event.data?.turn ?? (s.turn || 0) + 1)
         // 实验修复：硬闸门标记每轮重置（否则一个 turn 的 forceStop 污染后续所有 turn）
         s.forceStop = false; s.criticRejected = false; s.handoffBlocked = false
         // 2026-11-30 复盘 P1：Critic 实际设置/清除的是 s.safetyFlags.criticRejected
@@ -3786,7 +3799,11 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           step: state.step, ok: rb.ok, skipped: rb.skipped === true, targets: (rb.targets || []).length,
           evidence: state.stateReadbackEvidence.slice(0, 5), errors: state.stateReadbackErrors.slice(0, 3) })
         const d5Reserve = Math.max(0, Number(cfg.deterministicReadbackReserveD5) || 0)
-        if (!rb.skipped && !rb.ok && state.sharedInjections + 1 <= cfg.sharedMaxPerTurn - d5Reserve) {
+        // 2026-12-02 集中式账本：D5 是高优先级守卫，走账本申请（record 模式恒通过并记账）
+        const _d5Budget = state.guardLedger && cfg.guardLedgerMode === 'request'
+          ? state.guardLedger.request('d5_readback', _GUARD_PRIORITY.AUDIT)
+          : (state.guardLedger ? (state.guardLedger.record('d5_readback', _GUARD_PRIORITY.AUDIT), { ok: true }) : { ok: true })
+        if (!rb.skipped && !rb.ok && _d5Budget.ok && state.sharedInjections + 1 <= cfg.sharedMaxPerTurn - d5Reserve) {
           state.sharedInjections += 1
           agent.steer(createSteeringMessage(
             '[harness 确定性状态回读] 本轮声明的写产物回读失败，不能交付：' +
