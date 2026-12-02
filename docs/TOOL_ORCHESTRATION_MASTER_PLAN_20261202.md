@@ -1477,3 +1477,34 @@ HF:    https://hf-mirror.com/internlm/internlm2_5-1_8b-chat-gguf/resolve/main/in
 - `tools/bench_verifier.py`（A/B 基准，含 AB 交换测试）
 - `D:/Brain/workspace/bench/_verifier_bench_{35b,hetero}.json`（逐样本结果）
 - 下载的两个模型保留在 `E:/models/`（internlm 1.17GB / gemma 806MB），8094 服务当前跑 Gemma
+
+
+---
+
+## §30 "专用小模型"方向排查（2026-12-03）
+
+用户问"有没有专用的小模型？前面测的都是通用的"——针对这个方向独立排查。
+
+### 本机已有模型盘点（10 个 GGUF）
+全是通用/同族：Qwen3.6-35B ×2、Qwen3-0.6B、Qwen3-Embedding-0.6B、TinyToolRouter-0.6B（元数据确认 Qwen 系，同族）、mmproj ×3、Gemma-3-1B、InternLM2.5-1.8B。
+**没有任何专用 verifier/judge/classifier 模型**。
+
+### 本机引擎能力核查（llama-server b12244）
+- `--pooling` 支持 `{none,mean,cls,last,rank}`，`--rerank` 可开 rerank 端点
+- **没有 `--classify` / 分类端点，没有独立的 llama-classify 可执行文件**
+- 推论：即使拿到"分类头专用模型"（如 VFM 的 safetensors 分类头），本机 llama.cpp 生态也跑不了——必须切 Python transformers（脱离插件化基础设施，且 CPU 更慢）
+
+### 独立实验：embedding 判别式验收（不下载任何模型）
+用已有 Qwen3-Embedding-0.6B，把验收转成判别式：
+- 算"产物+标准"分别与 POS（完整合格产物描述）/ NEG（残缺不合格产物描述）的余弦相似度
+- 取相似度高的那侧作 PASS/FAIL
+- **结果：2/8 = 25%**——`partial`（仅"待补充"）的 pos=0.633 甚至高于 `full` 的 0.622，语义相似度根本分不清"完整"和"残缺"
+
+**结论**：判别式 embedding 路线也证伪。语义相似度是"像不像"，不是"合不合格"——验收需要的是可断言的结构检查，这正是程序验收（而非任何 LLM 相似度）擅长的事。
+
+### 与 §28–29 合起来的完整结论
+通用生成式小模型（Gemma/InternLM）❌ / 判别式 embedding ❌ / 本机引擎无分类能力 ❌
+→ 本机没有能替代 35B 做开放语义验收的"专用小模型"。验收的正确形态仍是：
+1. 确定性预筛 + 程序验收（零 LLM，判可断言的事）
+2. 开放语义部分用 35B 或方案 A（WorkBuddy 异族 reviewer）
+3. 已做的端点参数化（§25）保留备用，等出现真正合适的专用模型可直接切
