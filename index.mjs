@@ -38,7 +38,8 @@ import { VS as VERIFY_STATE, upgradeState as vsUpgrade, isVerified as vsIsVerifi
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
 // 2026-12-01：动态工具池（会话级 allow 裁剪，ADR-0029/D-006 落地；默认关，A/B 通过再开）
-import { applyPoolOnce as _applyPoolOnce, choosePool as _choosePool, PERMANENT_DENY as _PERMANENT_DENY } from './tools/dynamic_tool_pool.mjs'
+// 2026-12-02: 只 import 决策函数——applyPoolOnce(pre-step 版)已迁到 agent/inbox/inserted 监听
+import { choosePool as _choosePool, PERMANENT_DENY as _PERMANENT_DENY } from './tools/dynamic_tool_pool.mjs'
 // 2026-12-01 工具面替换：把原生 read 换成工具侧锚定的 smart_read
 import { applySmartToolSurface as _applySmartToolSurface } from './tools/tool_surface.mjs'
 import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool.mjs'
