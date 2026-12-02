@@ -251,9 +251,30 @@ smart **0/41 = 0%** —— smart 锚定消除路径错误。历史改造前 21/7
 **注意**：改造后整体路径错误 15.15% 高于历史 2.88% 不是退化——该窗口含 A/B 故意试错路径
 （如 `definitely-not-exist-ab-test.txt`），样本构成不同，必须看同窗口 native vs smart 对照。
 
+- [x] **M4 动态工具池恢复上线**（2026-12-02 19:50）：从错误的 `agent/pre-step` 时机迁到 **`agent/inbox/inserted`**
+  （`inbox.ts:228` 同步 emit，payload 带 `{agent,message}`，严格早于 `agent.ts:298` 的 `tools.resolve()`）
+  — 端到端验证：core 任务 8 工具 / image 任务 9 工具（多 read_image）/ 跨步 smart_glob→smart_read 无 unknown tool
+
 ### 下一步
-- [ ] 工具面收敛 28→18（需 A/B 定夺，关联 M4；当前 pool 已关）
+- [ ] 工具面收敛 28→18（需 A/B 定夺，M4 已可用，开关 `dynamicToolPoolEnabled`）
 - [ ] 每类 BFCL 再跑 2-3 轮确认 +2pp 是否显著（约 6 小时）
+
+---
+
+## 8. 动态工具面：谁决定、怎么实现（2026-12-02 定稿）
+
+**能动态调整了。** 三个问题的答案：
+
+1. **能不能**：能。会话首条消息进入时按任务类型裁剪工具集，端到端实测 core/image 两类呈递不同工具面。
+2. **谁决定**：**规则定硬边界 + 模型在边界内自主选**。
+   - 规则：`CORE`（8 个高频工具，含全部 smart_*）必留；`PERMANENT_DENY`（job_output/job_kill/web_fetch）必去；
+     命中 >2 类 → fail-open 不裁剪。分类由 `choosePool()` 的关键词规则做（research/image/team/plan/ask）。
+   - 模型：在裁剪后的集合里按工具描述自主选具体用哪个——不靠关键词硬指定 allow 集合（误伤率高）。
+3. **怎么实现**：`ctx.inject(['tools','agents'])` 子 fiber 内监听 `agent/inbox/inserted`，
+   从 `message.content` 提取首条文本 → `choosePool()` → `agent.ctx.tools.restrict({allow})`。
+   **关键在时机**：必须在 `tools.resolve()` 之前（inbox/inserted 满足，pre-step 不满足）→ 第一步 resolve
+   就是裁剪后的 view，执行时查同一 view，一致 → 不再 UNKNOWN_TOOL。
+   `deferLoading` 未采用：dsh 的激活靠 harness 写 `tool-addition` 记录，非模型自主发现，单独用会让工具不可用。
 
 ### 下一步（按优先级）
 - [ ] **P0-2 风险分级表**：harness 侧维护 `工具名→风险级` 静态表，pre-execute 按级决定自动/确认/拒绝
