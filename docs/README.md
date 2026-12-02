@@ -30,6 +30,7 @@
 | [CAPABILITY_MISMATCH_AUDIT_20261127.md](CAPABILITY_MISMATCH_AUDIT_20261127.md) | 诊断/清单 | **能力错配：5类11会话级实证（做对被拦/验证没通道/回忆看不到/工具逼绕路/注入打断）+ P0三项已修** |
 | [AB_REFLECTION_EXPERIMENT_20261127.md](AB_REFLECTION_EXPERIMENT_20261127.md) | 实验设计 | **反思 A/B 实验：三层开关、指标、自然实验数据、关键自我纠错（mining 从未回注）** |
 | [AB_JUDGEMENT_METHOD_20261127.md](AB_JUDGEMENT_METHOD_20261127.md) | 实验方法 | **判优实验设计：动态开关同批次随机化、双指标、Holm+Fisher、指标变更声明** |
+| [BFCL_SCORE_AFTER_TOOL_SURFACE_20261202.md](BFCL_SCORE_AFTER_TOOL_SURFACE_20261202.md) | **BFCL标准化评分改造后复测** | **同30题配对 历史27/30(90%)→改造后30/30(100%);历史全量simple95/multiple95/parallel92/平均94%;纠正KR三态非标准化评分;修BFCL脚本硬编码node路径(22.22.2已失效→动态读current)** |
 | [PARALLEL_TOOL_CALL_INVESTIGATION_20261201.md](PARALLEL_TOOL_CALL_INVESTIGATION_20261201.md) | **并行调用问题调查** | **证伪:13组并行压测零复现;原失败实为跨step串行偶发;源码toolSet快照机制分析;加WeakSet幂等保护防agent/created重复restrict** |
 | [CAPABILITY_UNLOAD_VIA_TOOL_SURFACE_20261201.md](CAPABILITY_UNLOAD_VIA_TOOL_SURFACE_20261201.md) | **工具面=能力卸载突破点** | **restrict({deny})在agent/created的scoped ctx卸载原生5工具,端到端确认模型工具面已无read/edit/write/glob/grep;harness无inject收不到scoped事件→必须独立插件;粒度单工具/可逆/动态** |
 | [SMART_TOOLS_SUITE_20261201.md](SMART_TOOLS_SUITE_20261201.md) | **全套smart工具面** | **5工具(read/edit/write/glob/grep)全部工具侧解析;smart_edit行号定位不碰原文(14.5%失败率源头解决);故意犯错实测长文本/错目录/文件锚定全一次成功;坑:插件必须自带所有import依赖** |
