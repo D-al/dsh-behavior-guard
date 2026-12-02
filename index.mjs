@@ -47,6 +47,8 @@ import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool
 import { makeSmartEditTool as _makeSmartEditTool } from './tools/smart_edit_tool.mjs'
 import { makeSmartWriteTool as _makeSmartWriteTool } from './tools/smart_write_tool.mjs'
 import { makeSmartGlobTool as _makeSmartGlobTool, makeSmartGrepTool as _makeSmartGrepTool } from './tools/smart_search_tool.mjs'
+// 2026-12-02 编排语法外包：模型只给语义意图(do/target/after)，工具侧调度执行
+import { makeOrchestrateTool as _makeOrchestrateTool } from './tools/orchestrate_tool.mjs'
 // 2026-12-02 M5：工具风险分级（dsh 不支持 annotations → harness 侧静态表）
 import { evaluate as _evaluateToolRisk } from './tools/tool_risk_policy.mjs'
 // 2026-12-02 M8：跨工具同目标重复探测（换工具名绕过 D1）
@@ -1440,6 +1442,8 @@ export function apply(ctx, config) {
           ['smart_write', () => _makeSmartWriteTool({})],
           ['smart_glob', () => _makeSmartGlobTool({})],
           ['smart_grep', () => _makeSmartGrepTool({})],
+          // 编排元工具：把依赖调度/并行/参数构造/结果摘要全部外包，模型不写任何代码语法
+          ['orchestrate', () => _makeOrchestrateTool({ trace })],
         ]
         for (const [n, make] of defs) {
           try {

@@ -474,3 +474,79 @@ working_directory 和 pwsh 都按「路径/命令字面量错误」改造，实�
 - **工具改造优先级重新定位**：没有"高失败率的常用工具"需要改造；真正的杠杆是修这个 bug
 - **方法论**：代理指标（step status）+ 直觉会导致对着 bug 改错工具；必须看 tool/result 的实际错误文本
 - 升级 dsh 无效——这是 harness 自身问题
+
+
+---
+
+## 11. 编排语法外包：让 35B 只做语义判断（2026-12-02 21:30）
+
+### 11.1 问题：35B 懂编排概念，但语法保真不足
+实测 35B 写 run_code 程序（详见 §9.6）：
+- T1 串行 6/6（正确 `await tools.name()` + 依赖顺序）
+- T2 并行 3/6（用对 Promise.all，但漏 `tools.` 前缀 → 真 PTC 下 NameError）
+- T3 错误处理 1/6（没遵循"只输出代码"，直接调工具）
+
+结论：**语义判断（先读后搜再写）没问题，语法细节（await/tools./括号/转义/try-catch）掉链子**。
+这与 smart_* 成功的机理完全一致——模型擅长"做什么"，不擅长"精确字面量"。
+
+### 11.2 方案：内置 orchestrate 元工具（不启用 dsh PTC）
+子任务独立调研结论与实现一致：内置元工具 < 独立插件 < 启用 PTC。
+PTC 要求模型写 TS 程序，语法门槛正是短板；内置元工具让模型只给意图 JSON。
+
+**类比 smart_***：
+| smart_* 外包 | orchestrate 外包 |
+|---|---|
+| basename → 真实路径 | `do:"read"` → smart_read 工具调用 |
+| 行号 → 原文 old_string | `after:[1]` → 拓扑排序 + 依赖等待 |
+| 工具侧定位 | 工具侧并行调度（模型不写 Promise.all）|
+| — | `$1.count` → 真实中间值（模型不猜数字/不复制）|
+
+**意图格式（极简，无代码语法）**：
+```json
+{"steps":[
+  {"do":"grep","target":"smart","in":"critbank.json"},
+  {"do":"write","target":"result.md","content":"匹配了 $1.count 条"}
+]}
+```
+`do` 是动词白名单（read/grep/glob/write）；`target` 是自然语言文件名（工具侧锚定）；
+`after` 是步骤序号（工具侧拓扑排序）；`$n.count/text/path` 是中间值引用（工具侧填真实值）。
+
+### 11.3 实现（4 个文件）
+1. `tools/orchestration_plan.mjs` — 解析/校验/拓扑调度（14 项单测）
+   - 动词白名单映射、步骤数 1-12、markdown fence 容忍、`smart_` 前缀归一
+   - 写操作自动依赖所有前置步骤（模型不写 after 也正确）
+   - `$n.field` 引用解析（支持整串与内嵌模板）
+2. `tools/orchestrate_tool.mjs` — 元工具（8 项单测）
+   - 直接调用 smart_* 工具的 execute（绕过 dsh 调度——ToolRunContext 无公开 nested dispatch API）
+   - 同批只读并行、写独占批次
+   - 统一引用别名 `$n.count/$n.text/$n.path`，模型不用知道各工具返回字段
+   - 结果只回一行摘要（中间值不进上下文 = Anthropic code-execution-with-MCP 核心收益）
+3. `index.mjs` — 注册进 ctx.inject 子 fiber + CORE 白名单 + 风险表（reversible）
+4. 测试：`test_orchestration_plan.mjs` / `test_orchestrate_tool.mjs` / `test_ptc_capability.py`
+
+### 11.4 端到端实测（硬证据）
+**会话 f1ecf2c5**（首次）：模型一次 orchestrate 调用完成三步：
+```
+args: {"steps":[{"do":"read","target":"bench/critbank.json"},
+               {"do":"grep","target":"smart","in":"bench/critbank.json"},
+               {"do":"write","target":"orch_result.md","content":"# search result..."}]}
+result: 3步全成功（读58行/grep 0匹配/写70字符），零语法错误
+```
+模型输出**纯 JSON 意图，无任何 await/tools./Promise.all 代码** —— 对比之前 run_code 1/3。
+
+**会话 026e1ee3**（引用实测）：
+```
+args: {"steps":[{"do":"grep","target":"smart","in":"critbank.json"},
+               {"do":"write","target":"orch_ref_result.md","content":"匹配了 $1.count 条"}]}
+文件实际内容: "匹配了 0 条"
+```
+模型写 `$1.count` 引用而非猜数字，工具侧填入真实值 —— 内容依赖也外包成功。
+
+**判分器**：`tools/test_ptc_capability.py` 标准答案 6/6；35B 原版 run_code T1/T2/T3 = 1/3。
+
+### 11.5 结论
+- **编排语法可以 100% 外包**：模型只给语义意图（do/target/after/$n.field），
+  语法（await、tools.前缀、Promise.all、try-catch、JSON 转义、中间值复制）全部由确定性层承担。
+- **不启用 dsh PTC**：PTC 的 run_code 把语法负担转给模型，与 35B 短板正面冲突；
+  内置元工具是本机最优路径。
+- **可度量指标**（子任务建议）：T2 ≥5/6、T3 ≥4/6、语法错=0；本次实测语法错=0 已达成。

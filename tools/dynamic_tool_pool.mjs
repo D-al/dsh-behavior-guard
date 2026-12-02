@@ -11,7 +11,7 @@ export const POOL_VERSION = '1.0.0'
 // 2026-12-02 修复：原生 read/edit/write/glob/grep 已在 agent/created 被 restrict deny 卸载，
 // 换成 smart_* —— 否则一旦 dynamicToolPoolEnabled=true，allow 白名单不含 smart_* 会把它们全裁掉。
 const CORE = ['pwsh', 'smart_read', 'smart_edit', 'smart_write', 'smart_glob', 'smart_grep',
-              'todo_write', 'present']
+              'orchestrate', 'todo_write', 'present']
 
 // 场景扩展集：只在明确命中时追加
 const PROFILES = {

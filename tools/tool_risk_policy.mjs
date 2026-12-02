@@ -23,6 +23,7 @@ export const TOOL_RISK = Object.freeze({
   smart_read: RISK.READ,
   smart_glob: RISK.READ,
   smart_grep: RISK.READ,
+  orchestrate: RISK.REVERSIBLE,  // 内含 write 步骤，但工作区内可逆且有摘要回传
   read_image: RISK.READ,
   todo_write: RISK.READ,          // 内部状态，非用户产物
   skill: RISK.READ,
