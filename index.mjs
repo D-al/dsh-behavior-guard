@@ -38,7 +38,7 @@ import { VS as VERIFY_STATE, upgradeState as vsUpgrade, isVerified as vsIsVerifi
 import { extractFailure, healHint, shouldInject } from './tools/tool_failure_healer.mjs'
 // 2026-11-30：路径 fuzzy 候选生成器（只建议不替换，Zenstory 铁律）
 // 2026-12-01：动态工具池（会话级 allow 裁剪，ADR-0029/D-006 落地；默认关，A/B 通过再开）
-import { applyPoolOnce as _applyPoolOnce } from './tools/dynamic_tool_pool.mjs'
+import { applyPoolOnce as _applyPoolOnce, choosePool as _choosePool, PERMANENT_DENY as _PERMANENT_DENY } from './tools/dynamic_tool_pool.mjs'
 // 2026-12-01 工具面替换：把原生 read 换成工具侧锚定的 smart_read
 import { applySmartToolSurface as _applySmartToolSurface } from './tools/tool_surface.mjs'
 import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool.mjs'
@@ -242,7 +242,7 @@ const USER_HOME = (process.env.USERPROFILE || 'C:/Users/Ad').replace(/\\/g, '/')
 const DEFAULTS = {
   enabled: true,
   // 2026-12-01 动态工具池：默认关，A/B 验证不退化后再开（失败立即回滚）
-  dynamicToolPoolEnabled: false,
+  dynamicToolPoolEnabled: true,  // 2026-12-02: 移到 agent/inbox/inserted 正确时机后重开
   auditEverySteps: 8,
   // D5 审计门控（SAG gated critique，2026-11-17）：不再按固定步数审计，改风险信号触发
   // （连续失败≥2 / 无进展≥noProgressSteps / present 前 / 压缩后）。
@@ -1461,6 +1461,46 @@ export function apply(ctx, config) {
         try { for (const a of toolCtx.agents.list()) unload(a) } catch { /* fail-open */ }
       })
     } catch (e) { warn('[smart-tools] ctx.inject failed: ' + String(e).slice(0, 160)) }
+  }
+
+  // ── 2026-12-02 M4：动态工具池在正确时机（agent/inbox/inserted）应用 ──
+  // 源码铁证：inbox.ts:228 在首条消息 splice 时同步 emit，payload 是 {agent, message}，
+  // 且严格早于 agent.ts:298 的 tools.resolve() + systemPrompt.assemble()。
+  // 之前放在 agent/pre-step（:302）晚于 resolve → view 中途改写 → UNKNOWN_TOOL。
+  // 谁决定范围：规则定硬边界（CORE 必留 / PERMANENT_DENY 必去 / 多命中>2 不裁 fail-open），
+  // 模型在裁剪后的集合里按描述自主选——不靠关键词硬指定 allow 集合。
+  if (cfg.dynamicToolPoolEnabled) {
+    try {
+      ctx.inject(['tools', 'agents'], (poolCtx) => {
+        const pooled = new WeakSet()
+        poolCtx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
+          try {
+            if (!agent?.ctx?.tools?.restrict || pooled.has(agent)) return
+            const text = blocksText(message?.content || '').trim()
+            if (!text) return // 空消息：等下一条，不消耗一次性机会
+            pooled.add(agent)
+            const decision = _choosePool(text)
+            if (!decision) {
+              trace({ ts: new Date().toISOString(), kind: 'tool_pool', status: 'skip-ambiguous',
+                textLen: text.length, sid: String(agent?.session?.id || '').slice(0, 8) })
+              return // 多场景命中 → fail-open 不裁剪
+            }
+            const allow = decision.allow.filter((n) => !_PERMANENT_DENY.includes(n))
+            try {
+              const d = agent.ctx.tools.restrict({ allow })
+              poolCtx.effect(() => d, `[tool-pool] ${decision.profile}`)
+              trace({ ts: new Date().toISOString(), kind: 'tool_pool', status: 'applied',
+                profile: decision.profile, allow, matched: decision.matched,
+                sid: String(agent?.session?.id || '').slice(0, 8) })
+              info(`[tool-pool] ${decision.profile}: ${allow.length} tools (at inbox/inserted)`)
+            } catch (e) {
+              trace({ ts: new Date().toISOString(), kind: 'tool_pool', status: 'error',
+                error: String(e).slice(0, 200) })
+            }
+          } catch { /* 池失败一律 fail-open，不阻断会话 */ }
+        })
+      })
+    } catch (e) { warn('[tool-pool] ctx.inject failed: ' + String(e).slice(0, 160)) }
   }
   info(`audit-loop v2: loaded (D5 gated audit: repeated-failure / low-draft-acceptance / no-progress / pre-delivery / post-compaction)`)
 
@@ -3891,19 +3931,8 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
 
       s.step += 1
 
-      // ── 2026-12-01 动态工具池：会话第一步按任务类型 allow 裁剪（默认关）──
-      // s.initial 由 session/event 的 user/message 分支填充（首条真实用户消息）
-      if (cfg.dynamicToolPoolEnabled && s.step <= 3 && !s.toolPoolApplied && (s.initial || '')) {
-        // 2026-12-01 修正：step1 时 s.initial 可能尚未由 session/event 写入（实测 textLen=0），
-        // 放宽到前 3 步等待首条用户消息；一旦尝试过就不再重试（applyPoolOnce 内 state 标记）
-        s.firstUserText = s.initial
-        const _pool = _applyPoolOnce(agent, s, trace)
-        if (_pool.applied) {
-          info(`[tool-pool] applied profile=${_pool.profile} tools=${_pool.allow.length}`)
-        } else {
-          info(`[tool-pool] skipped (${_pool.reason || 'n/a'}) — fail-open`)
-        }
-      }
+      // 2026-12-02 动态工具池已从此处(pre-step)移到 agent/inbox/inserted 监听
+      // （pre-step 晚于 tools.resolve → 中途改 view → UNKNOWN_TOOL，见上方 M4 块）
 
       // ── 2026-12-01 工具面替换：原生 read -> smart_read（默认关，A/B 用）──
       // ── S8 审计自校准结算（每步执行，不再等下一次审计门控）──

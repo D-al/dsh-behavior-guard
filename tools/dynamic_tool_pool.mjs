@@ -40,7 +40,7 @@ const PROFILES = {
 }
 
 // 已由 S22 在 harness 层拦截，工具面里不应再出现
-const PERMANENT_DENY = ['job_output', 'job_kill', 'web_fetch']
+export const PERMANENT_DENY = ['job_output', 'job_kill', 'web_fetch']
 
 /** 依据首条用户消息选工具集；不确定返回 null（不裁剪） */
 export function choosePool(firstUserText = '') {
