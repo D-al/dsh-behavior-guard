@@ -322,6 +322,9 @@ const DEFAULTS = {
   verifyEnabled: true,
   verifierMaxPerSession: 2,        // 独立验收预算（每次调 35B，成本高）
   verifierTimeoutMs: 120000,
+  // 2026-12-03 异族验收：配了就走异族端点（如 CPU-only 8094 的 Phi-4-mini），留空=同源 35B
+  verifierUrl: '',                 // → 子进程 env.VERIFY_URL
+  verifierModel: '',               // → 子进程 env.VERIFY_MODEL
   verifyScript: 'D:/WorkBuddyWorkSpace/2026-10-13-20-41-43/bench/verify_agent.py',
   pythonPath: 'D:/Python/python.exe',
   verifyTimeoutMs: 120000,
@@ -3323,8 +3326,13 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
         // 2026-11-30 实测修复：verify_agent.py 输出 UTF-8 中文，execFile 默认按 latin1 解码
         // 导致 reason 乱码（实测 "产物内容..." → "����..."）。显式指定 encoding:'utf8'。
         // 2026-11-30 P0：timeout 改用 verifierTimeoutMs（原 verifyTimeoutMs 使该配置成死配置）
+        // 异族验收端点：只在配置时注入 env，verify_agent.py 读 VERIFY_URL/VERIFY_MODEL；
+        // 未配置时不传 → 脚本走默认同源 35B，行为零变化。
+        const verifyEnv = { ...process.env }
+        if (cfg.verifierUrl) verifyEnv.VERIFY_URL = cfg.verifierUrl
+        if (cfg.verifierModel) verifyEnv.VERIFY_MODEL = cfg.verifierModel
         execFile(cfg.pythonPath, args, { windowsHide: true, timeout: cfg.verifierTimeoutMs ?? cfg.verifyTimeoutMs,
-          maxBuffer: 1024 * 1024, encoding: 'utf8' },
+          maxBuffer: 1024 * 1024, encoding: 'utf8', env: verifyEnv },
           (err, stdout, stderr) => {
             // P0-1：进程错误/超时/非零退出 → 一律 INCONCLUSIVE，绝不解析 stdout 里的 "[PASS] starting..." 片段
             if (err) {

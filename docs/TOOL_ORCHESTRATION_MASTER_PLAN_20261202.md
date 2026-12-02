@@ -1274,3 +1274,38 @@ contextServices:
 ### 推荐顺序
 1. **方案 A 立即做**：reviewer 已就位（WorkBuddy）+ 确定性预检模块已落地 + 阶段2校准首例通过；下一步用 2-3 个真实候选验证误判率
 2. **方案 B 小步验证**：先下载一个异族小模型，只在"判据窄"的一个场景（如 Critic 格式审查）做 A/B，不全面铺开
+
+
+---
+
+## §25 验收器（Verifier）异族化：端点参数化（2026-12-03）
+
+### 现状盘点（源码实证）
+验收器是三层结构，和 Critic 的关键差别在**判据宽度**：
+1. **确定性预筛**（`tools/verifier.mjs:preScreen`）：产物不存在/空/非文件 → 直接 FAIL，零 LLM。已完善
+2. **LLM 独立验收**（`tools/verify_agent.py`）：之前硬编码 `BASE='http://127.0.0.1:8081'` + `model='Qwen3.6-35B-A3B-UD-Q4_K_XL'`，temp=0、无历史 → **同源换温度，不是异族**，且端点写死切不了模型
+3. **三态落地**（`normalizeVerdict`）：PASS/FAIL/INCONCLUSIVE 真实影响 present 交付，INCONCLUSIVE 绝不当 PASS
+
+**为什么验收器比 Critic 更适合异族小模型**：
+- Critic 判"改动是否对准根因/是否触安全边界" = 开放语义，需强 Agent（方案 A）
+- 验收判"产物是否存在/内容是否齐/语法是否过" = **窄判据、可客观核验**，正落在小模型 verifier 成立的三条件内（窄判据 + 能力>随机 + 跨族）
+
+### 本次改动：消除端点硬编码（可移植，同今晚配置哲学）
+- `tools/verify_agent.py`：`BASE`/`VERIFY_MODEL` 改为 `os.environ.get('VERIFY_URL'/'VERIFY_MODEL')` > 默认值，调用点同步用变量
+- `index.mjs` DEFAULTS 加 `verifierUrl` / `verifierModel`（留空=同源 35B，零行为变化）；`runVerifyAgent` 通过 `env` 传给子进程
+- 切换方式：
+  ```
+  # 配了就走异族端点（如 CPU-only 8094 的 Phi-4-mini）
+  config: verifierUrl: 'http://127.0.0.1:8094/v1/chat/completions'
+          verifierModel: 'Phi-4-mini-Instruct'
+  # 或环境变量 VERIFY_URL / VERIFY_MODEL
+  ```
+- `tools/test_heterogeneous_verifier.py` 9 单测：默认端点零变化 / 异族切换 / 部分配置回落 / 确定性预筛 FAIL / 三态输出契约
+
+### 与今晚其它设施的同构性
+异族验收服务（8094）可直接复用 `context_services.mjs` 的 `ctx.effect` + `probePort` + `taskkill /T /F` + `service_watchdog.py` + 三层配置回退——同一个 `llama-server.exe`，CPU-only，`CUDA_VISIBLE_DEVICES=''`。等下载 Phi-4-mini Q4_K_M（2.32GB，MIT）后，加一个 8094 服务配置 + 填 `verifierUrl/verifierModel` 即可端到端，**无需改 harness 代码**。
+
+### 诚实边界
+- 本次只做"可切换"基础设施，**未接入异族模型**（本机暂无非 Qwen 模型）——默认仍走同源 35B
+- 小模型验收必须遵守 §24 的硬约束：结构化输出、AB 交换一致率 ≥90%、低置信升级方案 A、绝不判根因/安全边界
+- 确定性预筛（第 1 层）已覆盖大部分"产物不存在/空"的判定，异族化只影响第 2 层的语义验收

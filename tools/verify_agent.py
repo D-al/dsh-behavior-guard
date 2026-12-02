@@ -24,7 +24,11 @@ try:
 except Exception:
     pass
 
-BASE = "http://127.0.0.1:8081"
+# 2026-12-03 异族验收：端点/模型可配（环境变量 > CLI > 默认值）
+# 默认仍是同机 8081 的 35B（零行为变化）；配 VERIFY_URL/VERIFY_MODEL 即切异族端点，
+# 例：VERIFY_URL=http://127.0.0.1:8094/v1/chat/completions VERIFY_MODEL=Phi-4-mini-Instruct
+BASE = os.environ.get('VERIFY_URL') or 'http://127.0.0.1:8081/v1/chat/completions'
+VERIFY_MODEL = os.environ.get('VERIFY_MODEL') or 'Qwen3.6-35B-A3B-UD-Q4_K_XL'
 MAX_PRODUCT_CHARS = 4000
 # 三态严格匹配：只认首行的独立 token，空/未知一律 INCONCLUSIVE（fail-closed）
 VERDICT_RE = re.compile(r'^\s*(PASS|FAIL|INCONCLUSIVE)\b', re.IGNORECASE)
@@ -62,9 +66,9 @@ def main():
                 "输出格式（严格遵守，共两行）：第一行 PASS 或 FAIL 或 INCONCLUSIVE；第二行一句话理由。"
             ) % (criteria, path, body)
             req = urllib.request.Request(
-                BASE + "/v1/chat/completions",
+                BASE,
                 data=json.dumps({
-                    "model": "Qwen3.6-35B-A3B-UD-Q4_K_XL",
+                    "model": VERIFY_MODEL,
                     "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": 3000, "temperature": 0.0, "top_k": 1,
                 }).encode('utf-8'),
