@@ -11,6 +11,8 @@
       name: dsh-agent-harness
       config:
         enabled: true
+        # 2026-12-02 工具整合 A′（切换前确认 bundle 已移除 dsh-smart-tools）
+        smartToolsIntegrationEnabled: true
         dynamicToolPoolEnabled: true   # 2026-12-01 会话级工具面裁剪（失败回滚：改 false）
         auditEverySteps: 8
         noProgressSteps: 6

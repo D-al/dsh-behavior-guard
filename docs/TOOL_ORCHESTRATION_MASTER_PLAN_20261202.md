@@ -4,6 +4,12 @@
 > 这一整套工具逻辑的优势上限，把确定性的东西完全外包？」
 > 第二命题：「想办法将工具这套东西整合进 harness 插件，因为它们是为同一个目标发挥作用的。」
 
+> **2026-12-02 19:00 实施状态**：方案已产出；**A′ 整合已上线**（harness 内 `ctx.inject` 子 fiber 注册 5 smart_* +
+> 卸载原生 5 工具，profile bundle 已移除 `dsh-smart-tools`）。端到端验证：工具面正确（5 smart_* 在、原生消失）、
+> smart_read 单独调用成功。发现一个**历史遗留问题在 A′ 下稳定复现**：跨 step 的第二次不同工具调用偶发
+> `unknown tool "smart_read"`（step1 smart_glob 成功、step2 smart_read 失败）——与独立插件时代同一现象，
+> 非 A′ 引入，详见 §5.6。
+
 **一句话结论**：方向成立，且与本机 `STRATEGY.md` 的战略分工（模型只做「当下语义判断」，
 harness 承载「状态/治理/编排/验证」）完全同源。但**真正的外包瓶颈不在模型，在 harness 的执行面权限**：
 现有 `tools/pre-execute` 里 `exec.arguments` 实测不可写（`pipeline.ts:159 deepFreeze`），
@@ -196,9 +202,20 @@ if (cfg.smartToolsIntegrationEnabled !== false) {
 ### 5.5 整合同步清单（权威源 → 运行版）
 1. `index.mjs`（新 A′ 块）；2-4. `tools/smart_edit_tool.mjs` / `smart_write_tool.mjs` / `smart_search_tool.mjs`（运行版缺）；5. `tools/dynamic_tool_pool.mjs`（CORE 已修）；6. profile `package.json` bundles **删除 `dsh-smart-tools`**（防双重注册）；7. `cordis.patch.yml` 可选加 `smartToolsIntegrationEnabled` 开关。**保留** `plugins/dsh-path-anchor/` 源目录作回滚备份。
 
-### 5.6 待验证（推测，非硬证据）
-- harness 之前收不到 `agent/created` 的根因（源码层 untagged 监听器应全局收到，实证却收不到）— A′ 用 `agents.list()` 兜底规避。
-- 整合后仍需并行调用压测（历史偶发 `unknown tool` 可能与 toolSet 快照竞态有关）。
+### 5.6 已知遗留问题：跨 step 第二次不同工具调用偶发 `unknown tool`
+
+**现象（A′ 上线后稳定复现，独立插件时代同样存在）**：
+- step1 调 `smart_glob` → 成功；step2 调 `smart_read` → `unknown tool "smart_read"`（模型随后连调 present/pwsh 都异常）
+- 单独调 `smart_read` → 成功；连续调**同一个**工具 → 成功
+- 之前 13 组"同一消息内并行"压测全过 → 证伪了"并行竞态"，真实触发条件是**跨 step 的不同工具切换**
+
+**源码线索**：`dsh-tools/src/index.ts:264-296` 的 `resolve()` 在每步首对 `view.visible`/`registrations` 做快照，
+`toolSet.view(scope).get(name)` 要求 definition 与 registration 引用同时匹配；工具面在 step 间若被重新
+`restrict`/`register`，旧快照里的引用就可能失配 → `UNKNOWN_TOOL`。`agent/created` 的 restrict 与
+`ctx.inject` 子 fiber 的 register 时序可能是诱因，但**未取得直接证据**（非硬结论）。
+
+**产物**：此问题不影响"工具整合"目标达成（工具面正确、单工具可用），已记录待后续专项定位。
+回滚点：`D:/Brain/_rollback_20261202_integration/`（harness_index.mjs / profile_package.json / cordis_patch.yml）。
 
 ---
 

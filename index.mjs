@@ -42,6 +42,10 @@ import { applyPoolOnce as _applyPoolOnce } from './tools/dynamic_tool_pool.mjs'
 // 2026-12-01 工具面替换：把原生 read 换成工具侧锚定的 smart_read
 import { applySmartToolSurface as _applySmartToolSurface } from './tools/tool_surface.mjs'
 import { makeSmartReadTool as _makeSmartReadTool } from './tools/smart_read_tool.mjs'
+// 2026-12-02 工具整合 A′：全套 smart_* 工具搬进 harness（ctx.inject 子 fiber）
+import { makeSmartEditTool as _makeSmartEditTool } from './tools/smart_edit_tool.mjs'
+import { makeSmartWriteTool as _makeSmartWriteTool } from './tools/smart_write_tool.mjs'
+import { makeSmartGlobTool as _makeSmartGlobTool, makeSmartGrepTool as _makeSmartGrepTool } from './tools/smart_search_tool.mjs'
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
 import { resolvePath as _resolvePath, formatDenyReason as _formatPathDeny } from './tools/path_resolver.mjs'
@@ -389,6 +393,9 @@ const DEFAULTS = {
   staticPrefetchEnabled: false,
   // 2026-12-01 工具面替换（原生 read -> smart_read，一次成功）
   smartToolSurfaceEnabled: false,
+  // 2026-12-02 工具整合 A′：harness 内注册全套 smart_* + 卸载原生（默认关，切换验证后再开）
+  // 打开前必须先从 profile bundle 移除 dsh-smart-tools，否则双重注册抛错。
+  smartToolsIntegrationEnabled: false,
   // 2026-12-01 参数外包 L2：路径引用解析 + old_string 定位器（默认开）
   argOffloadEnabled: false,
   argOffloadMaxDenyPerSession: 5,
@@ -1397,15 +1404,48 @@ export function apply(ctx, config) {
     }
   }
 
-  // 2026-12-01 工具面：顶层注册 smart_read（全局工具，一次注册）
-  try {
-    if (cfg.smartToolSurfaceEnabled && ctx.tools?.register) {
-      ctx.tools.register(_makeSmartReadTool({ trace, maxChars: 20000 }))
-      info('[tool-surface] smart_read registered globally')
-    }
-  } catch (e) { warn('[tool-surface] register failed: ' + String(e).slice(0, 120)) }
   const info = (t) => { try { ctx.logger?.info?.(t) } catch { /* ignore */ } }
   const warn = (t) => { try { ctx.logger?.warn?.(t) } catch { /* ignore */ } }
+
+  // ── 2026-12-02 工具整合 A′：全套 smart_* 注册 + 原生卸载 ──
+  // 为什么用 ctx.inject 子 fiber 而非给主插件加 export const inject：
+  //   cordis/src/fiber.ts:617-645 —— inject 依赖服务 uid 变化会 _unload()+_reload() 主 fiber，
+  //   apply() 重跑会重建 states/goalAnchors/safetyFlagsMap（本文件 :1419 附近），15+ 守卫会话状态全丢。
+  //   子 fiber 享受"等服务就绪 + scoped ctx"，但随父卸载，不触发主 apply 重载。
+  // 切换前置条件：profile bundle 必须移除 dsh-smart-tools，否则双重注册抛错（dsh-tools/index.ts:123）。
+  if (cfg.smartToolsIntegrationEnabled) {
+    const UNLOAD_NATIVE = ['read', 'edit', 'write', 'glob', 'grep']
+    try {
+      ctx.inject(['tools', 'agents'], (toolCtx) => {
+        const defs = [
+          ['smart_read', () => _makeSmartReadTool({ trace, maxChars: cfg.smartMaxChars ?? 20000 })],
+          ['smart_edit', () => _makeSmartEditTool({ maxChars: cfg.smartEditMaxChars ?? 8000 })],
+          ['smart_write', () => _makeSmartWriteTool({})],
+          ['smart_glob', () => _makeSmartGlobTool({})],
+          ['smart_grep', () => _makeSmartGrepTool({})],
+        ]
+        for (const [n, make] of defs) {
+          try {
+            toolCtx.effect(() => toolCtx.tools.register(make()), `[smart-tools] ${n}`)
+            info('[smart-tools] ' + n + ' registered (harness-integrated)')
+          } catch (e) { warn('[smart-tools] ' + n + ' register failed: ' + String(e).slice(0, 120)) }
+        }
+        const unloaded = new WeakSet()
+        const unload = (agent) => {
+          if (!agent?.ctx?.tools?.restrict || unloaded.has(agent)) return
+          unloaded.add(agent)
+          try {
+            toolCtx.effect(() => agent.ctx.tools.restrict({ deny: UNLOAD_NATIVE }),
+              '[smart-tools] unload-native')
+            info('[smart-tools] unloaded native: ' + UNLOAD_NATIVE.join(','))
+          } catch (e) { warn('[smart-tools] unload failed: ' + String(e).slice(0, 140)) }
+        }
+        toolCtx.on('agent/created', ({ agent } = {}) => unload(agent))
+        // 兜底：启动时已创建的 agent（agent-loop 可能在插件就绪前 create）
+        try { for (const a of toolCtx.agents.list()) unload(a) } catch { /* fail-open */ }
+      })
+    } catch (e) { warn('[smart-tools] ctx.inject failed: ' + String(e).slice(0, 160)) }
+  }
   info(`audit-loop v2: loaded (D5 gated audit: repeated-failure / low-draft-acceptance / no-progress / pre-delivery / post-compaction)`)
 
   if (cfg.probePath) {
