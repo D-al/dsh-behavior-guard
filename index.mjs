@@ -79,6 +79,8 @@ import { feedbackFromGuard as _feedbackFromGuard, TOOL_POLICY as _TOOL_POLICY } 
 import { validateAskStructure as _validateAskStructure } from './tools/ask_structure_guard.mjs'
 // 2026-12-02 上下文治理外包：重复错误折叠（保留首次完整线索，后续折叠成锚点）
 import { foldDecision as _foldDecision, foldedContent as _foldedContent } from './tools/context_error_fold.mjs'
+// 2026-12-02 上下文无限化：确定性事实卡（压缩后 append-only 重放，零 LLM、零 KV 后缀税）
+import { buildFactCard as _buildFactCard, factCardSig as _factCardSig } from './tools/context_fact_card.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
@@ -293,6 +295,9 @@ const DEFAULTS = {
   guardSurfaceFeedbackEnabled: true,
   // 2026-12-02 上下文治理外包：重复错误折叠（保留首次完整线索）
   contextErrorFoldEnabled: true,
+  // 2026-12-02 上下文无限化：压缩后确定性事实卡（append-only，零 LLM）
+  factCardEnabled: true,
+  factCardMaxChars: 4096,
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -4196,8 +4201,24 @@ ${(CRITIC_RUBRIC.dimensions || []).map((d) => `${d.id}. ${d.name}：${d.question
           } catch { /* ignore */ }
           s.pendingArchive = false
           info(`behavior-guard: [P0] 压缩后重注入存档（初始 ${s.initial.length} 字，重复 ${s.archiveRepeatCount || 0} 次）`)
-          const msg = createMessage(parts.join('\n'), 'task-continuity', s)
-          const messages = Array.isArray(decision?.messages) ? [...decision.messages, msg] : [msg]
+          // 2026-12-02 上下文无限化：确定性事实卡（9 段，从 state 结构化字段填充）
+          // 关键：append-only 新消息，不改写历史 → 零 KV 后缀税；只在事实实质变化时注入
+          let messages = Array.isArray(decision?.messages) ? [...decision.messages] : []
+          if (cfg.factCardEnabled !== false) {
+            try {
+              const fc = _buildFactCard(s, { maxChars: cfg.factCardMaxChars || 4096 })
+              const sig = _factCardSig(s)
+              if (fc.text && fc.sections >= 5 && sig !== s.lastFactCardSig) {
+                s.lastFactCardSig = sig
+                messages.push(createMessage(fc.text, 'fact-card', s))
+                trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'fact_card_injected',
+                  sections: fc.sections, chars: fc.text.length, step: s.step })
+              } else if (fc.text && sig === s.lastFactCardSig) {
+                trace({ ts: new Date().toISOString(), sid: s.sid || '', kind: 'fact_card_dedup', step: s.step })
+              }
+            } catch (e) { /* 事实卡失败不影响主存档 */ }
+          }
+          messages.push(createMessage(parts.join('\n'), 'task-continuity', s))
           return { ...decision, messages }
         }
         // P1.5：todo 回灌（recitation）
