@@ -22,22 +22,25 @@ import statistics
 import sys
 
 # 需要校准的守卫 kind → 对应的 DEFAULTS 配置键
+# 2026-12-02 修正：键名必须来自 index.mjs DEFAULTS 的真实配置（上一版有猜测键名，已核对）
+# None = 该守卫的阈值硬编码在逻辑里，没有对应配置项（本身就是待决策项：应外置为配置）
 GUARD_MAP = {
-    'd1_probe_guard': 'd1ProbeThreshold',
-    'd2_corrector_triggered': 'd2CorrectorThreshold',
+    'd1_probe_guard': None,                    # 阈值硬编码在 D1 逻辑
+    'd2_corrector_triggered': None,            # 阈值硬编码在 D2 逻辑
     'read_denied': 'readDenyThreshold',
     'verify_on_stop': 'maxVerifyOnStopSteers',
-    'handoff_gate': 'maxHandoffPerSession',
+    'handoff_gate': None,                      # 无配置，硬编码
     'breaker_denied': 'breakerBlockAt',
     'tool_risk_denied': 'toolRiskMaxConfirmPerSession',
-    'cross_tool_probe': 'crossToolProbeThreshold',
+    'cross_tool_probe': None,                  # 无配置，硬编码
     'control_turn': 'maxControlPerSession',
-    'reflection_live_injected': 'reflectionMaxPerSession',
-    'state_board_inject': 'stateBoardMaxPerSession',
-    'skill_card': 'skillCardMaxPerSession',
-    'gate_audit_inject_hint': 'maxGateAuditPerSession',
-    'gate_audit_block': 'maxGateAuditPerSession',
+    'reflection_live_injected': None,          # 无配置，硬编码
+    'state_board_inject': None,                # 只有 stateBoardMaxBytes，无次数上限
+    'skill_card': 'maxSkillCardsPerSession',
+    'gate_audit_inject_hint': None,            # gateAudit 只有 fpThreshold，无次数上限
+    'gate_audit_block': None,
     'target_budget': 'targetEquivDeterministicBudget',
+    'present_gate': 'maxPresentGatePerSession',
 }
 
 # 污染标记：这些 kind 受栈溢出/A-B 测试影响，不可用于校准
