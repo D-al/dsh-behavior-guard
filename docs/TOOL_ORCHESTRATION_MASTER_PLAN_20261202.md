@@ -831,3 +831,60 @@ SIEM 告警疲劳治理（TPR<5% 列为退休候选，top5 规则产 >60% 告警
 今晚从"工具面与守卫结合"一路做到"外包全量落地"。真正的收获不是又写了多少代码，
 而是三次纠偏：① p95 不是决策依据（§13）② 外包前先查是否已有实现且冻结（§15）③ 调研用数据
 推翻了两个候选（todo/ask options）。**没做的比做的更重要**——避免了引入无收益的复杂度。
+
+
+---
+
+## 17. 上下文治理外包（2026-12-02 23:10）
+
+### 17.1 调研结论：只外包"事实性/结构性"，语义判断留外部验证
+业界证据（Anthropic Effective Context Engineering 2025-09 / Lost in the Middle TACL 2024 /
+ICLR 2024 "LLMs cannot self-correct reasoning yet" / SWE-agent ACI）：
+- context rot：注意力预算有限，旧错误吃掉预算 → 中部信息被忽略
+- 无外部反馈时自纠会让正确答案变错；给**错误位置**即可纠正
+- SWE-agent ACI：**除首个外忽略旧错误信息** —— 本次落地的直接依据
+- 反模式：① 改写历史思维链/KV 前缀失配（本机实测 25-44s 重预填充税）
+  ② LLM 摘要代替机械裁剪 ③ 删除全部错误线索→重试循环 ④ 跨 tool/result 配对压缩
+  ⑤ 在 turn/end 清理（太晚）⑥ surface replace Generation 监控重写频率
+
+### 17.2 本机机制盘点（两路调研）
+- dsh **无原地消息删除**；删除靠 `surfaceOp:{op:'replace',startSeq,endSeq}` 遮蔽（日志无损）
+- `tools/post-execute` 的 accept 可换 content、block 变带纠错反馈的 isError（pipeline.ts:494-532）
+- 已有 `dsh-compaction-tool-result-pruner`（model-free，8192/4096/1024 码点），
+  但**只在 pressure/context-overflow compaction 时触发**，非实时——这是缺口
+- 本机 trace：297 次 tool_failure + 194 次 heal 注入；注入 hit 94 次**集中在 2 个会话**
+  （A/B 假数据）；真实高频注入 reflection 426 次/274 会话
+- 成功证据仅 15 次 PASS —— 错误多、成功证据少的结构性失衡
+
+### 17.3 落地：重复错误折叠（唯一做的，风险最低收益明确）
+`tools/context_error_fold.mjs`（15 单测）：
+- 同一 (tool, errorCode) 第 2 次起，content 折叠成一行锚点：
+  `[重复错误 #2] smart_read:找不到文件（首次完整错误已保留在本会话上文；请换方案而非重试同样操作）`
+- **首次完整保留**（保留纠错线索，符合 ICLR 2024 结论）
+- 两类错误都识别：结构化 `isError:true` + smart_* 的 `Error: ` 包装（后者 isError=false，
+  实测发现——smart_read 把错误伪装成成功结果）
+- 严格边界：只认白名单工具 + 以 `Error: ` 开头的确定性结构，不做语义扫描
+- 接入时机：`tools/post-execute` 子 fiber（smart-tools 内），用 WeakMap<agent> 独立计数；
+  结果首次物化前替换 content，**不碰历史消息** → 零 KV cache 税
+- 开关 `contextErrorFoldEnabled:true`，失败 fail-open
+
+### 17.4 实测
+- 单测 15/15；门禁见提交记录
+- **端到端会话 ec7baf72**：连续 3 次读不存在文件
+  - 第 1 次：`Error: 找不到文件：...`（完整）
+  - 第 2 次：`[重复错误 #2] smart_read:找不到文件（首次完整错误已保留...）`（折叠）
+  - harness trace 记录 `context_error_folded` 1 次
+- 这是"不删线索、只折叠重复"的实际效果：模型仍知道错在哪，但不再被重复正文淹没
+
+### 17.5 没做的（遵守语义边界）
+- 不硬删除历史消息（表面遮蔽有配对风险 + KV 重建税）
+- 不裁剪成功结果（superfluous 但可能含关键细节；已有 compaction pruner 兜底）
+- 不过滤 reflection/state_board 注入（哪些反思有用是语义判断）
+- 不配 spill-policy / pruner 阈值（本机默认值已合理，且 compaction 时才触发——
+  如果实测证明上下文压力，这是下一步零风险配置）
+
+### 17.6 结论
+上下文治理**可以外包**，而且 dsh 原生已具备全部确定性机制（post-execute / surface replace /
+pruner / compaction）。本次只补了唯一缺口：**实时错误折叠**——原生 pruner 要等 compaction，
+而错误轨迹在等待期间已经污染了多轮推理。
+原则：折叠重复、保留首次、不碰历史、零模型调用。

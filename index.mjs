@@ -77,6 +77,8 @@ function _applyVS(s, event, evidence, extra = {}) {
 import { feedbackFromGuard as _feedbackFromGuard, TOOL_POLICY as _TOOL_POLICY } from './tools/tool_surface_policy.mjs'
 // 2026-12-02 ask 结构校验外包（只校验硬结构，不外包"该不该问"）
 import { validateAskStructure as _validateAskStructure } from './tools/ask_structure_guard.mjs'
+// 2026-12-02 上下文治理外包：重复错误折叠（保留首次完整线索，后续折叠成锚点）
+import { foldDecision as _foldDecision, foldedContent as _foldedContent } from './tools/context_error_fold.mjs'
 const _CORE_TOOLS = new Set(Object.keys(_TOOL_POLICY).filter((n) => _TOOL_POLICY[n].profiles === '*'))
 import { suggestPaths as _suggestPaths, hasClearWinner as _hasClearWinner } from './tools/path_fuzzy.mjs'
 // 2026-12-01 参数外包：L2 确定性路径解析 + old_string 定位器
@@ -289,6 +291,8 @@ const DEFAULTS = {
   guardLedgerPerSession: 12,
   // 工具面×守卫融合：运行时 breaker/D1 触发只记账，下次 inbox 才收窄工具面
   guardSurfaceFeedbackEnabled: true,
+  // 2026-12-02 上下文治理外包：重复错误折叠（保留首次完整线索）
+  contextErrorFoldEnabled: true,
   // M4：token 预算（与次数预算并行，取更严格者）。安全类注入（S6/危险拦截）豁免 token 上限。
   maxInjectionTokensPerTurn: 1200,
   maxInjectionTokensPerSession: 3600,
@@ -1495,6 +1499,33 @@ export function apply(ctx, config) {
         toolCtx.on('agent/created', ({ agent } = {}) => unload(agent))
         // 兜底：启动时已创建的 agent（agent-loop 可能在插件就绪前 create）
         try { for (const a of toolCtx.agents.list()) unload(a) } catch { /* fail-open */ }
+
+        // ── 2026-12-02 上下文治理外包：重复错误折叠（post-execute）──
+        // 时机：结果首次物化前替换 content，不改历史消息（避免 KV cache 后缀税 25-44s）
+        // 策略：同一 (tool,errorCode) 第 2 次起折叠成一行锚点，保留首次完整错误线索
+        // 边界：只折叠结构化错误；成功结果、首次错误一律原样通过
+        if (cfg.contextErrorFoldEnabled !== false) {
+          const foldStates = new WeakMap()
+          toolCtx.on('tools/post-execute', (exec, result, next) => {
+            try {
+              const agent = exec?.agent
+              if (!agent || !result) return next()
+              // 两类错误：结构化 isError + smart_* 的 "Error: " 包装（isError=false）
+              const wrapped = !result.isError && /^Error: /i.test(
+                String(result?.value?.content ?? ''))
+              if (!result.isError && !wrapped) return next()
+              let st = foldStates.get(agent)
+              if (!st) { st = {}; foldStates.set(agent, st) }
+              const folded = _foldDecision(result, exec, st)
+              if (!folded) return next()
+              trace({ ts: new Date().toISOString(), kind: 'context_error_folded',
+                sid: String(agent.session?.id || '').replace(/^session-/, '').slice(0, 8),
+                tool: String(exec.name || '') })
+              // 用 {kind:'accept', content} 替换正文；value 不动（错误结果没有 value）
+              return Promise.resolve({ kind: 'accept', content: _foldedContent(folded) })
+            } catch { return next() }  // 折叠失败 fail-open，不影响工具结果
+          })
+        }
       })
     } catch (e) { warn('[smart-tools] ctx.inject failed: ' + String(e).slice(0, 160)) }
   }
