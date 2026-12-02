@@ -1525,7 +1525,9 @@ export function apply(ctx, config) {
         const _liveArchive = cfg.contextArchiveEnabled !== false
           ? _createLiveArchive({ path: cfg.contextArchivePath }) : null
         if (cfg.contextErrorFoldEnabled !== false) {
-          const foldStates = new WeakMap()
+          // 2026-12-03 修复：按 sid 隔离，不能按 agent 对象（dsh 跨会话复用 agent →
+          // 新会话第一次错误被折叠成 #4，实测 session-5990ca91 复现）。
+          const foldStates = new Map()
           toolCtx.on('tools/post-execute', (exec, result, next) => {
             try {
               const agent = exec?.agent
@@ -1536,8 +1538,13 @@ export function apply(ctx, config) {
               const wrapped = !result.isError && /^Error: /i.test(
                 String(result?.value?.content ?? ''))
               if (!result.isError && !wrapped) return next()
-              let st = foldStates.get(agent)
-              if (!st) { st = {}; foldStates.set(agent, st) }
+              const foldSid = String(agent.session?.id || agent?.sid || 'anon')
+              let st = foldStates.get(foldSid)
+              if (!st) {
+                // 容量上限：长期运行不累积（Map 保序，淘汰最早会话）
+                if (foldStates.size >= 200) foldStates.delete(foldStates.keys().next().value)
+                st = {}; foldStates.set(foldSid, st)
+              }
               const folded = _foldDecision(result, exec, st)
               if (!folded) return next()
               trace({ ts: new Date().toISOString(), kind: 'context_error_folded',

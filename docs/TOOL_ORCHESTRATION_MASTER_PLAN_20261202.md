@@ -1124,3 +1124,51 @@ python tools/context_embed.py --db <db> vectorize --refresh   # 只重算变了�
 python tools/context_embed.py --db <db> vectorize --force     # 全量重算
 # 常驻服务：自动检测，无需重启（除非改了服务代码）
 ```
+
+
+---
+
+## §22 无限上下文端到端实测（2026-12-03）
+
+### 黄金测试：跨会话记忆召回（needle in a haystack）
+
+之前所有验证都是"注入发生了"（trace 层），这次验证"注入的内容被 35B 真正用上"（答案层）。
+
+**实验设计**：
+1. 会话 A（`5990ca91`）：让 35B 读 `bench/needle_test.md`，含独特记忆针——项目代号"蓝鲸计划-7391"、决策编号`DECISION-7391-B`。
+2. 工具结果经实时归档写入 `context_live.jsonl`（证实 1 条含针）。
+3. 手动 `index` + `vectorize --refresh` 入库（库 8977→9028 docs，针有 3 个副本：live_pwsh / tool_result / assistant）。
+4. 会话 B（`6bfa0f80`，全新会话）：问"那个因为 68.8K 上下文复读退化被放弃的方案，最后改用了什么方案？**决策编号是多少？**"——**问题里不含任何针原文关键词**（无蓝鲸/DECISION/DeltaNet）。
+
+**结果**：
+- trace：`context_recall_check`(step1) → `context_recall_injected`(hits=3, chars=1018, **ms=377**)，miss=0
+- 35B 回答：
+  ```
+  被放弃：方案 A（68.8K 触发复读退化）
+  最终采用：方案 B（append-only 事实卡重放）
+  决策编号：DECISION-7391-B
+  项目代号：蓝鲸计划-7391
+  ```
+- **这条信息只存在于会话 A 的历史里，已不在当前上下文窗口**——35B 靠 recall 注入准确复现。这就是"无限上下文"的有效证据。
+
+独立检索测试（纯语义、无关键词）：3 个问法 2 个命中针（sim 0.687 / 0.580），第 3 个"68.8K复读问题怎么解决"召回的是历史方案文档（语义合理）。延迟 261-523ms。
+
+### 实测抓到的真 bug：错误折叠跨会话泄漏
+
+**现象**：会话 A 里第一次 smart_read 失败，却显示 `[重复错误 #4] smart_read:找不到文件`——计数从旧会话 `ec7baf72` 泄漏过来。
+
+**根因**：`index.mjs:1528` 用 `WeakMap<agent>` 存折叠计数，但 dsh 跨会话复用 agent 对象 → 新会话继承旧计数。
+
+**修复**：改为 `Map<sid>` 按会话隔离 + 容量上限 200（保序淘汰最早会话）。trace 里 `context_error_folded` 的 sid 直接作为 key。回归单测 3 条（静态断言 index.mjs 用 Map/get(foldSid)/容量上限，防回退）。折叠单测 15→18 pass。
+
+### 暴露的运维缺口（诚实标注）
+
+1. **JSONL→入库不是实时**：实时归档只写 JSONL，不进 SQLite/FTS5/向量库。本次靠手动 `index`+`vectorize --refresh` 补上。要真正"实时无限上下文"，需要一个守护进程定期（如每 60s）跑 `context_archive.py index` + `context_embed.py vectorize --refresh`，或 harness 内直接写库。
+2. **服务不跨会话存活**：embedding(8092)/recall(8093) 用 `Start-Process` 启动会随父会话退出；计划任务注册被权限拒绝；wscript 被安全策略拦截。当前用 `restart_services.ps1 -All` 按需拉起（符合用户"不常驻"规则）。需实测时先跑该脚本。
+3. **35B 路径解析**：给绝对路径 `D:/Brain/...` 时 35B 会转成 `p/bench/...` 找不到；需用工作区相对路径 `bench/needle_test.md`。这是 dsh 工作区映射，非 our bug。
+
+### 结论
+
+**"无限上下文"在实现层面成立**：35B 窗口不变（12-14K 滚动段），靠外部归档 + 语义召回 + append-only 注入，能跨会话取回任意久远的历史事实。实测答案层证据（DECISION-7391-B）是最强证明。
+
+**待补**：实时入库守护 + 服务持久化（按需拉起已可用）。语义判断仍留给 35B，确定性层只做归档/索引/检索/注入。

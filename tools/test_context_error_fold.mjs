@@ -41,5 +41,15 @@ check('非白名单工具不折叠包装错误', foldDecision(wrapped, { name: '
 const okRes = { isError: false, value: { content: 'Error-like but not prefix' } }
 check('非Error前缀不折叠', foldDecision(okRes, { name: 'smart_read' }, st4) === null)
 
+// 回归（2026-12-03）：折叠状态必须按 sid 隔离，不能按 agent 对象（WeakMap）
+// 实测 bug：dsh 跨会话复用 agent → 新会话第一次错误被折叠成 #4
+import { readFileSync } from 'node:fs'
+const src = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8')
+const foldBlock = src.slice(src.indexOf('contextErrorFoldEnabled !== false'),
+                            src.indexOf('tools/post-execute') + 1100)
+check('折叠状态用Map不用WeakMap', foldBlock.includes('new Map()') && !foldBlock.includes('new WeakMap()'))
+check('折叠状态按sid取', foldBlock.includes('foldStates.get(foldSid)'))
+check('折叠状态有容量上限', foldBlock.includes('foldStates.size >= 200'))
+
 console.log(`context_error_fold: ${pass} pass, ${fail} fail`)
 if (fail > 0) process.exit(1)
