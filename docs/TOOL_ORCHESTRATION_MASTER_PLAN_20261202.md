@@ -1516,6 +1516,19 @@ HF:    https://hf-mirror.com/internlm/internlm2_5-1_8b-chat-gguf/resolve/main/in
 **专用 judge/reward 模型几乎没有 GGUF 量化版** → 本机 llama.cpp 生态用不上（要用得切 Python transformers，脱离插件化 + CPU 更慢）。
 本地调研 `AUTONOMY_AND_SELF_HARNESS_20261122.md:939` 也有同向结论：**连专门的 judge 微调模型 PandaLM 在知识/推理上低于随机**，判断能力与解题能力高度相关，弱模型做 critic 是负资产。
 
+### 深度调研补充：所有"专用验证器"候选（2026-12-03 调研 + API 交叉核对）
+| 候选 | 形态 | 本机可行性 | 判定 |
+|---|---|---|---|
+| **VFM-0.6B**（spitis/VFM-0.6B, Apache-2.0） | 三分类头 YES/NO/N/A，可映射三态 | **gguf=0**（API 核对），自定义 VFMForCriteriaVerification 架构需 transformers；论文英文-only、零样本校准弱（无微调 45.6%） | ❌ llama.cpp 跑不了 |
+| VFM-4B | 同上，8.0GB | 更大，同样无 GGUF | ❌ |
+| PRISM-Verifier-Gemma3-1B | 中文 JSON verified/refuted/uncertain，2.0GB | 无 GGUF，且基于已实测证伪的 Gemma-3-1B-it | ❌ 双重不行 |
+| M-Prometheus-3B | judge 类 | ≥3B，非三态，需打分阈值 | ❌ |
+| General-Verifier-1.5B | 通用 verifier | API 查 gguf=0；非三态/非中文 | ❌ |
+| PairRM-0.43B | 成对排序 reward model | 需打分阈值，非三态 | ❌ |
+| Prometheus2 / JudgeLM / PandaLM | 专用 judge | ≥7B；PandaLM 论文低于随机 | ❌ |
+
+**判别式优于生成式的前提是领域微调**：VFM 论文 0.885 vs 0.710–0.720——是需要百级标注训练的分类头，不是开箱即用的。llama.cpp 分类端点不存在（`llama.h:184,615` + server README:176 交叉确认只有 none/mean/cls/last/rank）。embedding + 线性头理论上可行，但需百级标注，8 样本测试不够。
+
 ### 与 §28–29 合起来的完整结论
 通用生成式小模型（Gemma/InternLM）❌ / 判别式 embedding ❌ / 本机引擎无分类能力 ❌
 → 本机没有能替代 35B 做开放语义验收的"专用小模型"。验收的正确形态仍是：
