@@ -1502,6 +1502,12 @@ HF:    https://hf-mirror.com/internlm/internlm2_5-1_8b-chat-gguf/resolve/main/in
 
 **结论**：判别式 embedding 路线也证伪。语义相似度是"像不像"，不是"合不合格"——验收需要的是可断言的结构检查，这正是程序验收（而非任何 LLM 相似度）擅长的事。
 
+### 补充：专用 judge/reward 模型的 GGUF 可用性（hf-mirror API 实测）
+批量查 5 个候选 repo 的 GGUF 文件：
+
+**专用 judge/reward 模型几乎没有 GGUF 量化版** → 本机 llama.cpp 生态用不上（要用得切 Python transformers，脱离插件化 + CPU 更慢）。
+本地调研  也有同向结论：**连专门的 judge 微调模型 PandaLM 在知识/推理上低于随机**，判断能力与解题能力高度相关，弱模型做 critic 是负资产。
+
 ### 与 §28–29 合起来的完整结论
 通用生成式小模型（Gemma/InternLM）❌ / 判别式 embedding ❌ / 本机引擎无分类能力 ❌
 → 本机没有能替代 35B 做开放语义验收的"专用小模型"。验收的正确形态仍是：
