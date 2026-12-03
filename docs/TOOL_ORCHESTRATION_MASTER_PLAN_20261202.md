@@ -1505,8 +1505,16 @@ HF:    https://hf-mirror.com/internlm/internlm2_5-1_8b-chat-gguf/resolve/main/in
 ### 补充：专用 judge/reward 模型的 GGUF 可用性（hf-mirror API 实测）
 批量查 5 个候选 repo 的 GGUF 文件：
 
+| repo | GGUF 数 |
+|---|---:|
+| ReasoningLab/rm-cp | 0 |
+| LM-Kit/PandaLM-7B-GGUF | 0 |
+| Qwen/Qwen2.5-Math-RM-72B-GGUF | 0 |
+| bertin-project/bertin-reward-model-gguf | 0 |
+| nomic-ai/nomic-embed-text-v1.5-GGUF | 14（但它是 embedding，非 judge） |
+
 **专用 judge/reward 模型几乎没有 GGUF 量化版** → 本机 llama.cpp 生态用不上（要用得切 Python transformers，脱离插件化 + CPU 更慢）。
-本地调研  也有同向结论：**连专门的 judge 微调模型 PandaLM 在知识/推理上低于随机**，判断能力与解题能力高度相关，弱模型做 critic 是负资产。
+本地调研 `AUTONOMY_AND_SELF_HARNESS_20261122.md:939` 也有同向结论：**连专门的 judge 微调模型 PandaLM 在知识/推理上低于随机**，判断能力与解题能力高度相关，弱模型做 critic 是负资产。
 
 ### 与 §28–29 合起来的完整结论
 通用生成式小模型（Gemma/InternLM）❌ / 判别式 embedding ❌ / 本机引擎无分类能力 ❌
